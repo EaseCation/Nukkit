@@ -4643,6 +4643,13 @@ public class Level implements ChunkManager, Metadatable {
 
         boolean populate;
         if (!chunk.isPopulated()) {
+            if (this.generatorClass == cn.nukkit.level.generator.Void.class
+                    || (this.generatorClass != null && cn.nukkit.level.generator.Void.class.isAssignableFrom(this.generatorClass))
+                    || (this.generatorClass == null && this.getGenerator() instanceof cn.nukkit.level.generator.Void)) {
+                chunk.setGenerated(true);
+                chunk.setPopulated(true);
+                return true;
+            }
             populate = true;
             for (int xx = -1; xx <= 1; ++xx) {
                 for (int zz = -1; zz <= 1; ++zz) {
