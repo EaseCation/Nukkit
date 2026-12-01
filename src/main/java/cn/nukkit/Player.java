@@ -1181,19 +1181,33 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    public int getChunksPerTick() {
+        return this.chunksPerTick;
+    }
+
+    public void setChunksPerTick(int chunksPerTick) {
+        this.chunksPerTick = Mth.clamp(chunksPerTick, 1, 32);
+    }
+
+    protected boolean shouldSendChunk(int chunkX, int chunkZ) {
+        return true;
+    }
+
     protected boolean sendQueuedChunk() {
         if (!this.canSendQueuedChunk()) {
             return false;
         }
         boolean success = false;
         int count = 0;
+        int scanned = 0;
+        int maxScan = Math.max(this.chunksPerTick, 1) * 4;
 
         /*List<Long2IntMap.Entry> entryList = new ObjectArrayList<>(this.loadQueue.long2IntEntrySet());
         if (entryList.size() + chunkLoadCount > spawnThreshold) {
             entryList.sort(Comparator.comparingInt(Map.Entry::getValue));
         }*/
         LongList indexes = new LongArrayList(this.loadQueue.keySet());
-        indexes.unstableSort(this.chunkComparator);
+        indexes.unstableSort(this.chunkComparator.snapshot());
 
         for (long index : indexes) {
             // 异步投递完成后，跨区块排序留下的旧队列项无需再次发送。
@@ -1201,15 +1215,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.loadQueue.remove(index);
                 continue;
             }
-            if (count >= this.chunksPerTick) {
+            if (count >= this.chunksPerTick || scanned >= maxScan) {
                 // You should count the active transactions for each client, and only send new LevelChunkPackets if there aren't too many active transactions.
                 // In Vanilla, depending on the connection quality, we only allow between 1 and 8 concurrent transactions.
                 break;
             }
+            ++scanned;
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-
-            ++count;
 
             this.usedChunks.put(index, false);
             this.level.registerChunkLoader(this, chunkX, chunkZ, false);
@@ -1237,6 +1250,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.server.getPluginManager().callEvent(ev);
             if (!ev.isCancelled()) {
                 this.level.requestChunk(chunkX, chunkZ, this, getDummyDimension());
+                ++count;
                 success = true;
             }
         }
@@ -1366,6 +1380,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 int distanceSqr = xx + z * z;
                 if (distanceSqr <= radiusSqr) {
                     int chunkZ = z + centerZ;
+                    if ((x != 0 || z != 0) && !this.shouldSendChunk(chunkX, chunkZ)) {
+                        continue;
+                    }
                     long index = Level.chunkHash(chunkX, chunkZ);
                     Boolean value = this.usedChunks.get(index);
                     if (value == null || !value) {
