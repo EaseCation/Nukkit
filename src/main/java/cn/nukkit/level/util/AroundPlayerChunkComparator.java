@@ -7,9 +7,10 @@ import it.unimi.dsi.fastutil.longs.LongComparator;
 
 public class AroundPlayerChunkComparator implements LongComparator {
     private static final double MIN_MOVE_SPEED_SQ = 1e-4;
-    private static final double FORWARD_SHIFT_CHUNKS = 2.0;
+    private static final double FORWARD_SHIFT_CHUNKS = 4.0;
     private static final int NEAR_TIER_SCALE = 1024;
     private static final int FAR_TIER_BASE = 3 * NEAR_TIER_SCALE;
+    private static final int BEHIND_HEMISPHERE_PENALTY = 1 << 22;
     private static final double SCORE_SCALE = 64.0;
 
     private final Player player;
@@ -24,8 +25,18 @@ public class AroundPlayerChunkComparator implements LongComparator {
     public LongComparator snapshot() {
         int spawnX = this.player.getChunkX();
         int spawnZ = this.player.getChunkZ();
-        double dirX = 0.0;
-        double dirZ = 0.0;
+        double yaw = this.player.yaw;
+        boolean hasFacing = Double.isFinite(yaw);
+        double facingX = 0.0;
+        double facingZ = 0.0;
+        if (hasFacing) {
+            double yawRad = Math.toRadians(yaw);
+            facingX = -Math.sin(yawRad);
+            facingZ = Math.cos(yawRad);
+        }
+
+        double dirX = facingX;
+        double dirZ = facingZ;
         Vector3 speed = this.player.speed;
         if (speed != null) {
             // Player.speed 保存的是负向位移 (from - to)，取反得到实际水平前进方向。
@@ -33,10 +44,12 @@ public class AroundPlayerChunkComparator implements LongComparator {
             double moveZ = -speed.z;
             if (Double.isFinite(moveX) && Double.isFinite(moveZ)) {
                 double lenSq = moveX * moveX + moveZ * moveZ;
-                if (lenSq > MIN_MOVE_SPEED_SQ) {
-                    double invLen = 1.0 / Math.sqrt(lenSq);
-                    dirX = moveX * invLen;
-                    dirZ = moveZ * invLen;
+                if (lenSq >= MIN_MOVE_SPEED_SQ) {
+                    if (!hasFacing || (moveX * facingX + moveZ * facingZ) >= 0.0) {
+                        double invLen = 1.0 / Math.sqrt(lenSq);
+                        dirX = moveX * invLen;
+                        dirZ = moveZ * invLen;
+                    }
                 }
             }
         }
@@ -57,13 +70,14 @@ public class AroundPlayerChunkComparator implements LongComparator {
         int dx = x - spawnX;
         int dz = z - spawnZ;
         int distSq = dx * dx + dz * dz;
+        double dot = dx * dirX + dz * dirZ;
         if (distSq <= 2) {
-            double dot = dx * dirX + dz * dirZ;
             return distSq * NEAR_TIER_SCALE - (int) Math.round(dot * SCORE_SCALE);
         }
         double sdx = dx - FORWARD_SHIFT_CHUNKS * dirX;
         double sdz = dz - FORWARD_SHIFT_CHUNKS * dirZ;
         double shiftedDistSq = sdx * sdx + sdz * sdz;
-        return FAR_TIER_BASE + (int) Math.round(shiftedDistSq * SCORE_SCALE);
+        int hemispherePenalty = dot < 0.0 ? BEHIND_HEMISPHERE_PENALTY : 0;
+        return FAR_TIER_BASE + hemispherePenalty + (int) Math.round(shiftedDistSq * SCORE_SCALE);
     }
 }
