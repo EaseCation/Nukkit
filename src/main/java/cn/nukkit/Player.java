@@ -1229,6 +1229,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             try {
                 if (!this.level.populateChunk(chunkX, chunkZ)) {
+                    this.usedChunks.remove(index);
                     if (this.spawned && this.teleportPosition == null) {
                         continue;
                     } else {
@@ -1252,6 +1253,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.level.requestChunk(chunkX, chunkZ, this, getDummyDimension());
                 ++count;
                 success = true;
+            } else {
+                this.usedChunks.remove(index);
             }
         }
 
@@ -1367,12 +1370,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         loadQueue.clear();
         Long2BooleanMap lastChunk = new Long2BooleanOpenHashMap(this.usedChunks);
 
-        int centerX = (int) this.x >> 4;
-        int centerZ = (int) this.z >> 4;
+        int centerX = this.getChunkX();
+        int centerZ = this.getChunkZ();
 
         int radius = spawned ? this.chunkRadius : Mth.ceil(Math.sqrt(spawnThreshold));
+        int unloadRadius = radius + Math.max(0, this.getChunkUnloadHysteresis());
 
         int radiusSqr = radius * radius;
+        int unloadRadiusSqr = unloadRadius * unloadRadius;
         for (int x = -radius; x <= radius; x++) {
             int xx = x * x;
             int chunkX = x + centerX;
@@ -1384,8 +1389,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         continue;
                     }
                     long index = Level.chunkHash(chunkX, chunkZ);
-                    Boolean value = this.usedChunks.get(index);
-                    if (value == null || !value) {
+                    if (!this.usedChunks.containsKey(index)) {
                         this.loadQueue.put(index, distanceSqr);
                     }
                     lastChunk.remove(index);
@@ -1394,7 +1398,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         for (long index : lastChunk.keySet()) {
-            this.unloadChunk(Level.getHashX(index), Level.getHashZ(index));
+            int chunkX = Level.getHashX(index);
+            int chunkZ = Level.getHashZ(index);
+            if (unloadRadius > radius) {
+                int dx = chunkX - centerX;
+                int dz = chunkZ - centerZ;
+                if (dx * dx + dz * dz <= unloadRadiusSqr
+                        && ((dx == 0 && dz == 0) || this.shouldSendChunk(chunkX, chunkZ))) {
+                    continue;
+                }
+            }
+            this.unloadChunk(chunkX, chunkZ);
         }
 
         return true;
@@ -4478,6 +4492,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     this.viewDistance = Mth.clamp(requestChunkRadiusPacket.radius, 4, 96);
                     int requestedRadius = Math.min(this.viewDistance, this.getMaxViewDistance());
 
+                    int oldRadius = this.chunkRadius;
                     // 玩家已登录后主动改变视距时触发事件
                     if (this.spawned) {
                         PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, requestedRadius);
@@ -4499,6 +4514,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         ChunkRadiusUpdatedPacket chunkRadiusUpdatePacket = new ChunkRadiusUpdatedPacket();
                         chunkRadiusUpdatePacket.radius = this.chunkRadius;
                         this.dataPacket(chunkRadiusUpdatePacket);
+                    }
+                    if (this.chunkRadius != oldRadius) {
+                        this.requestChunkOrder();
                     }
                     break;
                 case ProtocolInfo.SET_PLAYER_GAME_TYPE_PACKET:
@@ -5268,7 +5286,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public boolean setViewDistance(int distance) {
-        int viewDistance = Math.max(4, Math.min(distance, this.viewDistance));
+        int maxView = this.getMaxViewDistance();
+        int maxAllowed = maxView > 0 ? Math.min(this.viewDistance, maxView) : this.viewDistance;
+        int viewDistance = Math.max(4, Math.min(distance, maxAllowed));
         if (this.chunkRadius == viewDistance) {
             return false;
         }
@@ -5277,6 +5297,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         ChunkRadiusUpdatedPacket pk = new ChunkRadiusUpdatedPacket();
         pk.radius = viewDistance;
         this.dataPacket(pk);
+        this.requestChunkOrder();
         return true;
     }
 
@@ -8445,8 +8466,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Server.broadcastPacket(getViewers().values(), pk);
     }
 
+    public int getChunkUnloadHysteresis() {
+        return 0;
+    }
+
+    public int getMaxChunkRadiusOverride() {
+        return -1;
+    }
+
     public int getMaxViewDistance() {
-        return server.getViewDistance();
+        int override = this.getMaxChunkRadiusOverride();
+        return override > 0 ? override : server.getViewDistance();
     }
 
     @Override
