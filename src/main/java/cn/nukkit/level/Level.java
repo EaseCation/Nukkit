@@ -4730,6 +4730,12 @@ public class Level implements ChunkManager, Metadatable {
                     || (this.generatorClass == null && this.getGenerator() instanceof cn.nukkit.level.generator.Void)) {
                 chunk.setGenerated(true);
                 chunk.setPopulated(true);
+                if (chunk.getProvider() != null) {
+                    this.server.getPluginManager().callEvent(new ChunkPopulateEvent(chunk));
+                    for (ChunkLoader loader : this.getChunkLoaders(x, z)) {
+                        loader.onChunkPopulated(chunk);
+                    }
+                }
                 return true;
             }
             populate = true;

@@ -4,6 +4,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.data.ServerConfiguration;
 import cn.nukkit.entity.attribute.Attribute;
 import cn.nukkit.item.Item;
+import cn.nukkit.event.level.ChunkPopulateEvent;
 import cn.nukkit.event.player.PlayerChunkRequestEvent;
 import cn.nukkit.lang.BaseLang;
 import cn.nukkit.lang.TranslationContainer;
@@ -44,6 +45,8 @@ import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -475,6 +478,60 @@ class PlayerChunkStreamingTest {
 
         assertTrue(player.usedChunks.get(index), "Target level usedChunks must not be wiped by old level cancellation rollback");
         assertTrue(targetLevel.isChunkInUse(2, 3), "Target level chunk loader must not be unregistered by old level rollback");
+    }
+
+    @Test
+    void voidPopulateChunkFastPathFiresPopulateEventAndLoaderCallbackExactlyOnce() throws Exception {
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+        LongSet chunkSendTasks = new LongOpenHashSet();
+        Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+        Int2IntMap loaderCounter = new Int2IntOpenHashMap();
+        Server server = mock(Server.class);
+        PluginManager plugins = mock(PluginManager.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        setField(level, "generatorClass", cn.nukkit.level.generator.Void.class);
+        setField(level, "chunkPopulationQueue", new Long2BooleanOpenHashMap());
+        setField(level, "chunkPopulationQueueSize", 8);
+        when(server.getPluginManager()).thenReturn(plugins);
+
+        AtomicBoolean populated = new AtomicBoolean(false);
+        AtomicBoolean generated = new AtomicBoolean(false);
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        when(chunk.isPopulated()).thenAnswer(inv -> populated.get());
+        doAnswer(inv -> {
+            populated.set(inv.getArgument(0));
+            return null;
+        }).when(chunk).setPopulated(anyBoolean());
+        doAnswer(inv -> {
+            generated.set(inv.getArgument(0));
+            return null;
+        }).when(chunk).setGenerated(anyBoolean());
+        when(chunk.getProvider()).thenReturn(provider);
+        doReturn(chunk).when(level).getChunk(3, -4, true);
+
+        ChunkLoader loader = mock(ChunkLoader.class);
+        when(loader.getLoaderId()).thenReturn(31);
+        level.registerChunkLoader(loader, 3, -4, false);
+
+        AtomicInteger eventCount = new AtomicInteger();
+        doAnswer(call -> {
+            ChunkPopulateEvent ev = call.getArgument(0);
+            assertSame(chunk, ev.getChunk());
+            eventCount.incrementAndGet();
+            // Re-entrant populateChunk inside listener must not emit duplicate notifications.
+            assertTrue(level.populateChunk(3, -4));
+            return null;
+        }).when(plugins).callEvent(any(ChunkPopulateEvent.class));
+
+        assertTrue(level.populateChunk(3, -4));
+        assertTrue(level.populateChunk(3, -4));
+
+        assertTrue(generated.get());
+        assertTrue(populated.get());
+        assertEquals(1, eventCount.get(), "Void fast path must emit ChunkPopulateEvent exactly once");
+        verify(loader, times(1)).onChunkPopulated(chunk);
     }
 
     @Test
