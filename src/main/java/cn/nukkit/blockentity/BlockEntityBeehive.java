@@ -50,7 +50,9 @@ public class BlockEntityBeehive extends BlockEntity {
 
         super.initBlockEntity();
 
-        scheduleUpdate();
+        if (!occupants.isEmpty()) {
+            scheduleUpdate();
+        }
     }
 
     @Override

@@ -259,7 +259,7 @@ public class Level implements ChunkManager, Metadatable {
 
     public final Long2ObjectMap<Entity> updateEntities = new Long2ObjectOpenHashMap<>();
 
-    private final Queue<BlockEntity> updateBlockEntities = new ConcurrentLinkedQueue<>();
+    private final Set<BlockEntity> updateBlockEntities = ConcurrentHashMap.newKeySet();
 
     private volatile boolean cacheChunks;
 
@@ -778,6 +778,7 @@ public class Level implements ChunkManager, Metadatable {
         for (BaseFullChunk chunk : new ObjectArrayList<>(this.chunks.values())) {
             this.unloadChunk(chunk.getX(), chunk.getZ(), false);
         }
+        this.updateBlockEntities.clear();
         Arrays.fill(lastChunkPos, ChunkPosition.INVALID_CHUNK_POSITION);
         Arrays.fill(lastChunk, null);
 
@@ -4405,9 +4406,7 @@ public class Level implements ChunkManager, Metadatable {
     public void scheduleBlockEntityUpdate(BlockEntity entity) {
         Preconditions.checkNotNull(entity, "entity");
         Preconditions.checkArgument(entity.getLevel() == this, "BlockEntity is not in this level");
-        if (!updateBlockEntities.contains(entity)) {
-            updateBlockEntities.add(entity);
-        }
+        updateBlockEntities.add(entity);
     }
 
     public void removeBlockEntity(BlockEntity entity) {
