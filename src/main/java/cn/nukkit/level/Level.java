@@ -3954,6 +3954,15 @@ public class Level implements ChunkManager, Metadatable {
         requestChunk(x, z, player, dimension.getId());
     }
 
+    public boolean hasPendingChunkRequest(long index, Player player) {
+        int loaderId = player.getLoaderId();
+        if (loaderId <= 0) {
+            return false;
+        }
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.chunkSendQueue.get(index);
+        return loaders != null && loaders.containsKey(loaderId);
+    }
+
     public void requestChunk(int x, int z, Player player, int dimension) {
         int loaderId = player.getLoaderId();
         Preconditions.checkState(loaderId > 0, player.getName() + " has no chunk loader");
@@ -4019,7 +4028,20 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         player.sendChunk(dimension, x, z, subChunkCount, cachedData, packet);
+        this.clearPendingChunkIfUndelivered(index, x, z, player, true);
         return true;
+    }
+
+    private void clearPendingChunkIfUndelivered(long index, int x, int z, Player player, boolean scheduleRetry) {
+        if (player.getLevel() == this && player.usedChunks != null
+                && player.usedChunks.containsKey(index) && !player.usedChunks.get(index)) {
+            player.usedChunks.remove(index);
+            this.unregisterChunkLoader(player, x, z);
+            if (scheduleRetry && player.isConnected() && !player.isClosed()
+                    && (!player.isMainThreadInputEnabled() || player.isAcceptingInputPackets())) {
+                player.scheduleChunkOrderRetry(5);
+            }
+        }
     }
 
     private boolean isCurrentChunkDimension(Player player, int dimension) {
@@ -4029,18 +4051,25 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /** 区块构建结果可复用，但投递必须仍属于请求者当前的世界与接入状态。 */
-    private void forEachCurrentChunkDimension(Player player, IntSet dimensions, IntConsumer action) {
+    private boolean forEachCurrentChunkDimension(Player player, IntSet dimensions, IntConsumer action) {
+        boolean delivered = false;
         if (!player.isMainThreadInputEnabled()) {
-            dimensions.forEach(action);
-            return;
+            IntIterator iterator = dimensions.iterator();
+            while (iterator.hasNext()) {
+                action.accept(iterator.nextInt());
+                delivered = true;
+            }
+            return delivered;
         }
         IntIterator iterator = dimensions.iterator();
         while (iterator.hasNext()) {
             int dimension = iterator.nextInt();
             if (isCurrentChunkDimension(player, dimension)) {
                 action.accept(dimension);
+                delivered = true;
             }
         }
+        return delivered;
     }
 
     private void processChunkRequest() {
@@ -4078,30 +4107,40 @@ public class Level implements ChunkManager, Metadatable {
                             continue;
                         }
 
+                        DataPacket cachedPacket;
                         if (player.isSubChunkRequestAvailable()) {
                             int protocol = player.getProtocol();
                             if (protocol >= 748) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacketUncompressed()));
+                                cachedPacket = packetCache.getSubRequestModeFullChunkPacketUncompressed();
                             } else if (protocol >= 649) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacketUncompressedLegacy()));
+                                cachedPacket = packetCache.getSubRequestModeFullChunkPacketUncompressedLegacy();
                             } else {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacket()));
+                                cachedPacket = packetCache.getSubRequestModeFullChunkPacket();
                             }
                         } else {
                             if (blockVersion == null) {
                                 iter.remove();
+                                this.clearPendingChunkIfUndelivered(index, x, z, player, false);
                                 continue;
                             }
 
                             int protocol = player.getProtocol();
                             if (protocol >= 649) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getFullChunkPacketUncompressed(blockVersion)));
+                                cachedPacket = packetCache.getFullChunkPacketUncompressed(blockVersion);
                             } else {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getFullChunkPacket(blockVersion)));
+                                cachedPacket = packetCache.getFullChunkPacket(blockVersion);
                             }
                         }
 
+                        if (cachedPacket == null) {
+                            requestFullChunk = true;
+                            continue;
+                        }
+
+                        DataPacket packetToSend = cachedPacket;
+                        forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetToSend));
                         iter.remove();
+                        this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                     }
 
                     Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.get(index);
@@ -4176,12 +4215,7 @@ public class Level implements ChunkManager, Metadatable {
         Int2ObjectMap<Pair<Player, IntSet>> loaders = removedLoaders != null ? removedLoaders : this.chunkSendQueue.remove(index);
         if (loaders != null) {
             for (Pair<Player, IntSet> pair : loaders.values()) {
-                Player player = pair.left();
-                if (player.getLevel() == this && player.usedChunks != null
-                        && player.usedChunks.containsKey(index) && !player.usedChunks.get(index)) {
-                    player.usedChunks.remove(index);
-                    this.unregisterChunkLoader(player, x, z);
-                }
+                this.clearPendingChunkIfUndelivered(index, x, z, pair.left(), false);
             }
         }
         this.failSubChunkRequests(index, x, z);
@@ -4247,36 +4281,42 @@ public class Level implements ChunkManager, Metadatable {
                             continue;
                         }
 
+                        DataPacket packet;
                         if (player.isSubChunkRequestAvailable()) {
                             int protocol = player.getProtocol();
                             if (protocol >= 748) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacketUncompressed()));
+                                packet = packetCache.getSubRequestModeFullChunkPacketUncompressed();
                             } else if (protocol >= 649) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacketUncompressedLegacy()));
+                                packet = packetCache.getSubRequestModeFullChunkPacketUncompressedLegacy();
                             } else {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetCache.getSubRequestModeFullChunkPacket()));
+                                packet = packetCache.getSubRequestModeFullChunkPacket();
                             }
                         } else {
                             StaticVersion blockVersion = player.getBlockVersion();
                             if (blockVersion == null) {
+                                this.clearPendingChunkIfUndelivered(index, x, z, player, false);
                                 continue;
                             }
 
-                            DataPacket packet;
                             int protocol = player.getProtocol();
                             if (protocol >= 649) {
                                 packet = packetCache.getFullChunkPacketUncompressed(blockVersion);
                             } else {
                                 packet = packetCache.getFullChunkPacket(blockVersion);
                             }
-
-                            if (packet == null) {
-                                forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
-                                continue;
-                            }
-
-                            forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packet));
                         }
+
+                        if (packet == null) {
+                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
+                            if (!requeued) {
+                                this.clearPendingChunkIfUndelivered(index, x, z, player, true);
+                            }
+                            continue;
+                        }
+
+                        DataPacket packetToSend = packet;
+                        forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, packetToSend));
+                        this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                     }
                 }
             }
@@ -4316,14 +4356,19 @@ public class Level implements ChunkManager, Metadatable {
                     if (blockVersion != null) {
                         data = fullChunkPayloads.get(blockVersion);
                         if (data == null) {
-                            forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
+                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
+                            if (!requeued) {
+                                this.clearPendingChunkIfUndelivered(index, x, z, player, true);
+                            }
                             continue;
                         }
                     } else {
+                        this.clearPendingChunkIfUndelivered(index, x, z, player, false);
                         continue;
                     }
 
                     forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendChunk(dimension, x, z, subChunkCount, cachedData, data, player.getProtocol() >= 748 ? subRequestModeFullChunkPayload : subRequestModeFullChunkPayloadLegacy));
+                    this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                 }
             }
         }

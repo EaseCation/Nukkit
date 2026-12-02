@@ -610,6 +610,161 @@ class PlayerChunkStreamingTest {
         assertTrue(chunkSendQueue.isEmpty(), "Fast-path cache hit must not enqueue into chunkSendQueue");
     }
 
+    @Test
+    void skippedDimensionOrAbortedSendChunkClearsPendingUsedChunkAndSchedulesRetry() throws Exception {
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+        LongSet chunkSendTasks = new LongOpenHashSet();
+        Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+        Int2IntMap loaderCounter = new Int2IntOpenHashMap();
+        Server server = mock(Server.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
+        when(server.getDefaultLevel()).thenReturn(level);
+        when(server.getViewDistance()).thenReturn(8);
+        when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
+
+        BaseFullChunk chunk = mock(BaseFullChunk.class);
+        LevelChunkPacket12060 cachedPacket = new LevelChunkPacket12060();
+        cachedPacket.chunkX = 1;
+        cachedPacket.chunkZ = 0;
+        ChunkPacketCache packetCache = new ChunkPacketCache(
+                Collections.emptyMap(),
+                Map.of(StaticVersion.V1_21_40, cachedPacket),
+                null,
+                null,
+                null,
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.singleton(StaticVersion.V1_21_40)
+        );
+        ChunkCachedData cachedData = new ChunkCachedData(8, new byte[0], new byte[0][], new boolean[0], null, packetCache, 1L);
+        when(chunk.getCachedData()).thenReturn(cachedData);
+        doReturn(chunk).when(level).getChunk(1, 0);
+        doReturn(chunk).when(level).getChunk(1, 0, false);
+
+        ProbePlayer player = createPlayer(server, level);
+        player.x = 0.5;
+        player.z = 0.5;
+        player.chunkRadius = 2;
+        player.nextChunkOrderRun = 200;
+        doReturn(23).when(player).getLoaderId();
+        doReturn(true).when(player).isMainThreadInputEnabled();
+        doReturn(true).when(player).isAcceptingInputPackets();
+        doReturn(StaticVersion.V1_21_40).when(player).getBlockVersion();
+        doReturn(false).when(player).isSubChunkRequestAvailable();
+        doReturn(748).when(player).getProtocol();
+
+        long index = Level.chunkHash(1, 0);
+        Method processChunkRequest = Level.class.getDeclaredMethod("processChunkRequest");
+        processChunkRequest.setAccessible(true);
+
+        // 场景 1：processChunkRequest 执行时玩家 dummyDimension 已变化，forEachCurrentChunkDimension 跳过投递
+        doReturn(0).when(player).getDummyDimension();
+        player.usedChunks.put(index, false);
+        level.registerChunkLoader(player, 1, 0, false);
+        level.setCacheChunks(false);
+        level.requestChunk(1, 0, player, 0);
+        doReturn(1).when(player).getDummyDimension();
+
+        processChunkRequest.invoke(level);
+        assertFalse(player.usedChunks.containsKey(index),
+                "Skipped dimension delivery in processChunkRequest must clear pending usedChunks=false");
+        assertFalse(level.isChunkInUse(1, 0),
+                "Skipped dimension delivery must unregister chunk loader");
+        assertTrue(player.nextChunkOrderRun <= 5,
+                "Skipped delivery for active player must schedule short chunk order retry");
+        assertTrue(player.orderChunks());
+        assertTrue(player.loadQueue.containsKey(index));
+
+        // 场景 2：chunkRequestCallback 执行时 sendChunk 因上下文失效提前返回（未把 usedChunks 改为 true）
+        player.nextChunkOrderRun = 200;
+        player.usedChunks.put(index, false);
+        level.registerChunkLoader(player, 1, 0, false);
+        level.requestChunk(1, 0, player, 1);
+        chunkSendTasks.add(index);
+        doNothing().when(player).sendChunk(eq(1), eq(1), eq(0), anyInt(), any(), any(DataPacket.class));
+
+        level.chunkRequestCallback(1L, 1, 0, cachedData, Map.of(StaticVersion.V1_21_40, new byte[]{1}), new byte[0], new byte[0], Collections.emptyMap());
+        assertFalse(player.usedChunks.containsKey(index),
+                "Aborted sendChunk in chunkRequestCallback must clear pending usedChunks=false");
+        assertFalse(level.isChunkInUse(1, 0));
+        assertTrue(player.nextChunkOrderRun <= 5);
+
+        // 场景 3：trySendCachedChunk 命中快路径，但 sendChunk 提前返回未置 true
+        player.nextChunkOrderRun = 200;
+        player.usedChunks.put(index, false);
+        level.registerChunkLoader(player, 1, 0, false);
+        level.setCacheChunks(true);
+        level.requestChunk(1, 0, player, 1);
+        assertFalse(player.usedChunks.containsKey(index),
+                "Aborted sendChunk in trySendCachedChunk fast path must clear pending usedChunks=false");
+        assertFalse(level.isChunkInUse(1, 0));
+        assertTrue(player.nextChunkOrderRun <= 5);
+    }
+
+    @Test
+    void orderChunksRecoversOrphanedPendingChunkWithoutDuplicatingInFlightRequest() throws Exception {
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+        LongSet chunkSendTasks = new LongOpenHashSet();
+        Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+        Int2IntMap loaderCounter = new Int2IntOpenHashMap();
+        Server server = mock(Server.class);
+        LevelProvider provider = mock(LevelProvider.class);
+        when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
+        when(server.getDefaultLevel()).thenReturn(level);
+        when(server.getViewDistance()).thenReturn(8);
+        when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
+
+        ProbePlayer player = createPlayer(server, level);
+        player.x = 0.5;
+        player.z = 0.5;
+        player.chunkRadius = 4;
+        player.hysteresis = 2;
+        doReturn(29).when(player).getLoaderId();
+
+        long inFlight = Level.chunkHash(1, 0);
+        long orphanedInRadius = Level.chunkHash(2, 0);
+        long orphanedInHysteresis = Level.chunkHash(5, 0);
+        long loadedInHysteresis = Level.chunkHash(0, 5);
+
+        player.usedChunks.put(inFlight, false);
+        level.registerChunkLoader(player, 1, 0, false);
+        level.requestChunk(1, 0, player, 0);
+
+        player.usedChunks.put(orphanedInRadius, false);
+        level.registerChunkLoader(player, 2, 0, false);
+
+        player.usedChunks.put(orphanedInHysteresis, false);
+        level.registerChunkLoader(player, 5, 0, false);
+
+        player.usedChunks.put(loadedInHysteresis, true);
+        level.registerChunkLoader(player, 0, 5, false);
+
+        assertTrue(player.orderChunks());
+
+        assertFalse(player.loadQueue.containsKey(inFlight),
+                "Genuinely in-flight chunk in chunkSendQueue must not be re-queued");
+        assertTrue(player.usedChunks.containsKey(inFlight));
+
+        assertTrue(player.loadQueue.containsKey(orphanedInRadius),
+                "Orphaned usedChunks=false missing from chunkSendQueue must be recovered and re-queued");
+        assertFalse(player.usedChunks.containsKey(orphanedInRadius));
+        assertFalse(level.isChunkInUse(2, 0));
+
+        assertFalse(player.usedChunks.containsKey(orphanedInHysteresis),
+                "Orphaned undelivered chunk in hysteresis ring must be unloaded instead of pinned");
+        assertFalse(level.isChunkInUse(5, 0));
+
+        assertTrue(player.usedChunks.containsKey(loadedInHysteresis),
+                "Delivered chunk in hysteresis ring must still be retained");
+    }
+
     private static void setField(Object target, String name, Object value) throws Exception {
         Class<?> type = target.getClass();
         while (type != null) {
