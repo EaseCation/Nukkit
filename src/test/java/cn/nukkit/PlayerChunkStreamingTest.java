@@ -40,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.Map;
@@ -361,6 +362,119 @@ class PlayerChunkStreamingTest {
         assertFalse(level.isChunkInUse(5, 6));
         assertTrue(loaders.isEmpty());
         assertTrue(loaderCounter.isEmpty());
+    }
+
+    @Test
+    void processChunkRequestFailureOnNullTaskAndRuntimeExceptionCleansUpAndAllowsRetry() throws Exception {
+        for (boolean throwOnStart : new boolean[]{false, true}) {
+            LevelProvider provider = mock(LevelProvider.class);
+            when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
+            if (throwOnStart) {
+                when(provider.requestChunkTask(1, 0)).thenThrow(new RuntimeException("serialization boom"));
+            } else {
+                when(provider.requestChunkTask(1, 0)).thenReturn(null);
+            }
+
+            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+            LongSet chunkSendTasks = new LongOpenHashSet();
+            Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
+            Int2IntMap loaderCounter = new Int2IntOpenHashMap();
+            Server server = mock(Server.class);
+            Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+            when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
+            when(server.getDefaultLevel()).thenReturn(level);
+            when(server.getViewDistance()).thenReturn(8);
+            when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
+            doReturn(true).when(level).populateChunk(1, 0);
+            doReturn(null).when(level).getChunk(1, 0);
+
+            ProbePlayer player = createPlayer(server, level);
+            player.x = 0.5;
+            player.z = 0.5;
+            player.chunkRadius = 2;
+            doReturn(throwOnStart ? 24 : 23).when(player).getLoaderId();
+
+            long target = Level.chunkHash(1, 0);
+            player.loadQueue.put(target, 1);
+            assertTrue(player.sendQueuedChunk());
+            assertTrue(player.usedChunks.containsKey(target));
+            assertFalse(player.usedChunks.get(target));
+            assertTrue(level.isChunkInUse(1, 0));
+            assertTrue(chunkSendQueue.containsKey(target));
+
+            Method processChunkRequest = Level.class.getDeclaredMethod("processChunkRequest");
+            processChunkRequest.setAccessible(true);
+            processChunkRequest.invoke(level);
+
+            assertTrue(chunkSendQueue.isEmpty(), "Failed startup must remove entry from chunkSendQueue");
+            assertTrue(chunkSendTasks.isEmpty(), "Failed startup must clear chunkSendTasks");
+            assertFalse(player.usedChunks.containsKey(target),
+                    "Failed startup via processChunkRequest must clear pending usedChunks entry (throwOnStart=" + throwOnStart + ")");
+            assertFalse(level.isChunkInUse(1, 0),
+                    "Failed startup via processChunkRequest must unregister chunk loader (throwOnStart=" + throwOnStart + ")");
+            assertEquals(0, level.getChunkLoaders(1, 0).length);
+            assertTrue(level.getChunkPlayers(1, 0).isEmpty());
+            assertTrue(loaders.isEmpty());
+            assertTrue(loaderCounter.isEmpty());
+
+            assertTrue(player.orderChunks());
+            assertTrue(player.loadQueue.containsKey(target),
+                    "After processChunkRequest startup failure, next orderChunks must re-queue chunk for retry");
+        }
+    }
+
+    @Test
+    void cancelledEventSwitchingLevelInsideCallbackPreservesTargetLevelStateAndCleansOldLevel() throws Exception {
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> oldQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> oldSubQueue = new Long2ObjectOpenHashMap<>();
+        LongSet oldTasks = new LongOpenHashSet();
+        Int2ObjectMap<ChunkLoader> oldLoaders = new Int2ObjectOpenHashMap<>();
+        Int2IntMap oldLoaderCounter = new Int2IntOpenHashMap();
+
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> newQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> newSubQueue = new Long2ObjectOpenHashMap<>();
+        LongSet newTasks = new LongOpenHashSet();
+        Int2ObjectMap<ChunkLoader> newLoaders = new Int2ObjectOpenHashMap<>();
+        Int2IntMap newLoaderCounter = new Int2IntOpenHashMap();
+
+        Server server = mock(Server.class);
+        PluginManager plugins = mock(PluginManager.class);
+        Level oldLevel = createLevelWithRealLoaderRegistry(server, null, oldQueue, oldSubQueue, oldTasks, oldLoaders, oldLoaderCounter);
+        Level targetLevel = createLevelWithRealLoaderRegistry(server, null, newQueue, newSubQueue, newTasks, newLoaders, newLoaderCounter);
+        when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
+        when(server.getDefaultLevel()).thenReturn(oldLevel);
+        when(server.getViewDistance()).thenReturn(8);
+        when(server.getPluginManager()).thenReturn(plugins);
+        doReturn(true).when(oldLevel).populateChunk(2, 3);
+        doNothing().when(targetLevel).addEntity(any());
+        doNothing().when(targetLevel).onPlayerAdd(any());
+
+        ProbePlayer player = createPlayer(server, oldLevel);
+        doReturn(25).when(player).getLoaderId();
+        doNothing().when(player).despawnFromAll();
+        doReturn(true).when(player).onLevelSwitch(any(), any());
+
+        long index = Level.chunkHash(2, 3);
+        doAnswer(call -> {
+            PlayerChunkRequestEvent ev = call.getArgument(0);
+            ev.setCancelled(true);
+            assertTrue(player.switchLevel(targetLevel));
+            // Simulate target level immediately tracking the same coordinates.
+            player.usedChunks.put(index, true);
+            targetLevel.registerChunkLoader(player, 2, 3, false);
+            return null;
+        }).when(plugins).callEvent(any(PlayerChunkRequestEvent.class));
+
+        player.loadQueue.put(index, 13);
+        assertFalse(player.sendQueuedChunk());
+
+        assertFalse(oldLevel.isChunkInUse(2, 3), "Old level must have zero remaining loader after in-callback switchLevel");
+        assertTrue(oldLoaders.isEmpty());
+        assertTrue(oldLoaderCounter.isEmpty());
+
+        assertTrue(player.usedChunks.get(index), "Target level usedChunks must not be wiped by old level cancellation rollback");
+        assertTrue(targetLevel.isChunkInUse(2, 3), "Target level chunk loader must not be unregistered by old level rollback");
     }
 
     @Test

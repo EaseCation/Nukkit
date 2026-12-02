@@ -4132,6 +4132,7 @@ public class Level implements ChunkManager, Metadatable {
                 }
             }
 
+            Int2ObjectMap<Pair<Player, IntSet>> queuedLoaders = entry.getValue();
             AsyncTask<?> task;
             try {
                 task = provider != null ? this.provider.requestChunkTask(x, z) : null;
@@ -4141,22 +4142,26 @@ public class Level implements ChunkManager, Metadatable {
                 }
             } catch (RuntimeException e) {
                 it.remove();
-                this.failChunkRequest(index, x, z);
+                this.failChunkRequest(index, x, z, queuedLoaders);
                 log.error("Failed to start chunk network serialization: [{},{}] {}", x, z, this.getFolderName(), e);
                 continue;
             }
 
             // no such chunk
             it.remove();
-            this.failChunkRequest(index, x, z);
+            this.failChunkRequest(index, x, z, queuedLoaders);
         }
     }
 
     private void failChunkRequest(long index, int x, int z) {
+        this.failChunkRequest(index, x, z, null);
+    }
+
+    private void failChunkRequest(long index, int x, int z, Int2ObjectMap<Pair<Player, IntSet>> removedLoaders) {
         if (!this.chunkSendTasks.remove(index)) {
             return;
         }
-        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.chunkSendQueue.remove(index);
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = removedLoaders != null ? removedLoaders : this.chunkSendQueue.remove(index);
         if (loaders != null) {
             for (Pair<Player, IntSet> pair : loaders.values()) {
                 Player player = pair.left();
