@@ -1253,8 +1253,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
             this.server.getPluginManager().callEvent(ev);
-            if (!ev.isCancelled()) {
-                this.level.requestChunk(chunkX, chunkZ, this, getDummyDimension());
+            if (!ev.isCancelled() && this.connected && !this.closed && this.level == requestLevel) {
+                requestLevel.requestChunk(chunkX, chunkZ, this, getDummyDimension());
                 ++count;
                 success = true;
             } else {
@@ -1262,6 +1262,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     this.usedChunks.remove(index);
                 }
                 requestLevel.unregisterChunkLoader(this, chunkX, chunkZ);
+                if (!this.connected || this.closed || this.level != requestLevel) {
+                    break;
+                }
             }
         }
 
@@ -1398,6 +1401,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     long index = Level.chunkHash(chunkX, chunkZ);
                     if (!this.usedChunks.containsKey(index)) {
                         this.loadQueue.put(index, distanceSqr);
+                    } else if (!this.usedChunks.get(index) && !this.level.hasPendingChunkRequest(index, this)) {
+                        // 仅当 Level 侧已不存在对应的在途请求时，清理失联的 pending 占位并重新排队，避免正常排队期间重复发块。
+                        this.usedChunks.remove(index);
+                        this.level.unregisterChunkLoader(this, chunkX, chunkZ);
+                        this.loadQueue.put(index, distanceSqr);
                     }
                     lastChunk.remove(index);
                 }
@@ -1407,7 +1415,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         for (long index : lastChunk.keySet()) {
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-            if (unloadRadius > radius) {
+            if (unloadRadius > radius
+                    && (lastChunk.get(index) || this.level.hasPendingChunkRequest(index, this))) {
                 int dx = chunkX - centerX;
                 int dz = chunkZ - centerZ;
                 if (dx * dx + dz * dz <= unloadRadiusSqr
@@ -1426,6 +1435,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     public void requestChunkOrder() {
         this.nextChunkOrderRun = 0;
+    }
+
+    /**
+     * 在区块投递被跳过或中止后缩短下次重排等待，避免静止玩家长期等待 200 tick 兜底周期。
+     */
+    public void scheduleChunkOrderRetry(int maxDelayTicks) {
+        int clamped = Math.max(0, maxDelayTicks);
+        if (this.nextChunkOrderRun > clamped) {
+            this.nextChunkOrderRun = clamped;
+        }
     }
 
     @Deprecated
