@@ -2694,16 +2694,22 @@ public abstract class Entity extends Location implements Metadatable, EntityData
     }
 
     protected void checkChunks() {
-        if (this.chunk == null || (this.chunk.getX() != ((int) this.x >> 4)) || this.chunk.getZ() != ((int) this.z >> 4)) {
+        if (this.level == null) {
+            return;
+        }
+        int chunkX = (int) this.x >> 4;
+        int chunkZ = (int) this.z >> 4;
+        if (this.chunk == null
+                || this.chunk.getX() != chunkX
+                || this.chunk.getZ() != chunkZ
+                || this.chunk.getProvider() == null
+                || this.level.getChunkIfLoaded(chunkX, chunkZ) != this.chunk) {
             if (this.chunk != null) {
                 this.chunk.removeEntity(this);
             }
-            this.chunk = this.level.getChunk((int) this.x >> 4, (int) this.z >> 4, true);
+            this.chunk = this.level.getChunk(chunkX, chunkZ, true);
 
             if (!this.justCreated) {
-                int chunkX = (int) this.x >> 4;
-                int chunkZ = (int) this.z >> 4;
-
                 for (Player player : new ObjectArrayList<>(this.hasSpawned.values())) {
                     if (!isWithinEntityViewDistance(player)) {
                         this.despawnFrom(player);
