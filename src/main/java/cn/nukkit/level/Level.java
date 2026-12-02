@@ -4163,6 +4163,7 @@ public class Level implements ChunkManager, Metadatable {
                 if (player.getLevel() == this && player.usedChunks != null
                         && player.usedChunks.containsKey(index) && !player.usedChunks.get(index)) {
                     player.usedChunks.remove(index);
+                    this.unregisterChunkLoader(player, x, z);
                 }
             }
         }

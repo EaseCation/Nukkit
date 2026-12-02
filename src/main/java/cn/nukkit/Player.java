@@ -1223,13 +1223,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             ++scanned;
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
+            Level requestLevel = this.level;
 
             this.usedChunks.put(index, false);
-            this.level.registerChunkLoader(this, chunkX, chunkZ, false);
+            requestLevel.registerChunkLoader(this, chunkX, chunkZ, false);
 
             try {
-                if (!this.level.populateChunk(chunkX, chunkZ)) {
-                    this.usedChunks.remove(index);
+                if (!requestLevel.populateChunk(chunkX, chunkZ)) {
+                    if (this.level == requestLevel) {
+                        this.usedChunks.remove(index);
+                    }
+                    requestLevel.unregisterChunkLoader(this, chunkX, chunkZ);
                     if (this.spawned && this.teleportPosition == null) {
                         continue;
                     } else {
@@ -1242,7 +1246,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     this.sendMessage(Utils.getExceptionMessage(e.getCause()));
                 }
                 log.warn("Chunk " + chunkX + "," + chunkZ + " load&send failed!", e);
-                new LevelCorruptEvent(level, new ChunkPosition(chunkX, chunkZ)).call();
+                new LevelCorruptEvent(requestLevel, new ChunkPosition(chunkX, chunkZ)).call();
             }
 
             this.loadQueue.remove(index);
@@ -1254,7 +1258,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 ++count;
                 success = true;
             } else {
-                this.usedChunks.remove(index);
+                if (this.level == requestLevel) {
+                    this.usedChunks.remove(index);
+                }
+                requestLevel.unregisterChunkLoader(this, chunkX, chunkZ);
             }
         }
 
