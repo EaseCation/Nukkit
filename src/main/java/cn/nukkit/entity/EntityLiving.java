@@ -248,10 +248,9 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
             knockback = false;
         }
 
-        // 变红（实际上对他人来说，始终能看到变红）
         this.onHurt(source);
         // 如果是玩家，给玩家自己发受伤动画
-        if (hurtAnimationSelf && this instanceof Player player) {
+        if (hurtAnimationSelf && !source.isSuppressHurtAnimation() && this instanceof Player player) {
             EntityEventPacket pk = new EntityEventPacket();
             pk.eid = this.getId();
             pk.event = EntityEventPacket.HURT_ANIMATION;
@@ -328,10 +327,13 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
     }
 
     protected void onHurt(EntityDamageEvent source) {
-        EntityEventPacket pk = new EntityEventPacket();
-        pk.eid = this.getId();
-        pk.event = this.getHealth() < 1 ? EntityEventPacket.DEATH_ANIMATION : EntityEventPacket.HURT_ANIMATION;
-        Server.broadcastPacket(this.hasSpawned.values(), pk);
+        boolean dead = this.getHealth() < 1;
+        if (dead || !source.isSuppressHurtAnimation()) {
+            EntityEventPacket pk = new EntityEventPacket();
+            pk.eid = this.getId();
+            pk.event = dead ? EntityEventPacket.DEATH_ANIMATION : EntityEventPacket.HURT_ANIMATION;
+            Server.broadcastPacket(this.hasSpawned.values(), pk);
+        }
 
         doMagicCriticalHit(source);
     }

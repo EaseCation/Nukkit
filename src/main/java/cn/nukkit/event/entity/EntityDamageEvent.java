@@ -23,6 +23,7 @@ public class EntityDamageEvent extends EntityEvent implements Cancellable {
 
     private int attackCooldown = 10;
     private boolean bypassAttackCooldown;
+    private boolean suppressHurtAnimation;
     private final DamageCause cause;
 
     private final Map<DamageModifier, Float> modifiers;
@@ -128,6 +129,17 @@ public class EntityDamageEvent extends EntityEvent implements Cancellable {
 
     public void setBypassAttackCooldown(boolean bypassAttackCooldown) {
         this.bypassAttackCooldown = bypassAttackCooldown;
+    }
+
+    /**
+     * 是否省略存活目标的普通受击表现。死亡表现和伤害回调仍照常处理。
+     */
+    public boolean isSuppressHurtAnimation() {
+        return suppressHurtAnimation;
+    }
+
+    public void setSuppressHurtAnimation(boolean suppressHurtAnimation) {
+        this.suppressHurtAnimation = suppressHurtAnimation;
     }
 
     public boolean canBeReducedByArmor() {
