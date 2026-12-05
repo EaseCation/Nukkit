@@ -21,6 +21,8 @@ public enum MolangVersion {
     LATEST(new SemVersion(1, 20, 70)),
     ;
 
+    private static final MolangVersion[] VALUES = values();
+
     private final SemVersion minEngineVersion;
 
     MolangVersion(SemVersion minEngineVersion) {
@@ -59,5 +61,9 @@ public enum MolangVersion {
         }
         int minor = Integer.compare(left.getMinor(), right.getMinor());
         return minor != 0 ? minor : Integer.compare(left.getPatch(), right.getPatch());
+    }
+
+    public static MolangVersion[] getValues() {
+        return VALUES;
     }
 }
