@@ -351,7 +351,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         }
         this.entities.put(entity.getId(), entity);
         if (!(entity instanceof Player) && this.isInit) {
-            this.setChanged();
+            // 普通实体不进入区块网络序列化包，仅标记存盘脏计数，避免移动/生成实体反复清空区块网络缓存与共享静态池。
+            this.changes++;
         }
     }
 
@@ -360,7 +361,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         if (this.entities != null) {
             this.entities.remove(entity.getId());
             if (!(entity instanceof Player) && this.isInit) {
-                this.setChanged();
+                this.changes++;
             }
         }
     }
