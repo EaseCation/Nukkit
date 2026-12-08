@@ -315,11 +315,12 @@ public class Level implements ChunkManager, Metadatable {
     private final Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
     private final LongSet chunkSendTasks = new LongOpenHashSet();
 
+    @Nullable
     private volatile SharedStaticChunkCache sharedStaticChunkCache;
     private final Object sharedCacheLock = new Object();
     private final LongSet sharedCacheExcludedChunks = new LongOpenHashSet();
     private final Set<StaticVersion> sharedStaticCacheTargetVersions = EnumSet.noneOf(StaticVersion.class);
-    private final LongArrayFIFOQueue staticChunkPrewarmQueue = new LongArrayFIFOQueue();
+    private final LongPriorityQueue staticChunkPrewarmQueue = new LongArrayFIFOQueue();
     private final LongSet staticChunkPrewarmQueued = new LongOpenHashSet();
     private int staticChunkPrewarmPerTick = 16;
     private int maxEntityViewDistance = Server.ENTITY_VIEW_DISTANCE;
@@ -4094,7 +4095,7 @@ public class Level implements ChunkManager, Metadatable {
      * 按批次异步预热静态区块至跨房共享缓存；已覆盖目标版本的区块和动态排除区块自动跳过。
      * @return 实际入队待预热的区块数量
      */
-    public int scheduleSharedStaticChunkPrewarm(long[] chunkHashes, Set<StaticVersion> targetVersions, int chunksPerTick) {
+    public int scheduleSharedStaticChunkPrewarm(@Nullable long[] chunkHashes, @Nullable Set<StaticVersion> targetVersions, int chunksPerTick) {
         SharedStaticChunkCache shared = this.sharedStaticChunkCache;
         if (shared == null || chunkHashes == null || chunkHashes.length == 0 || !this.cacheChunks) {
             return 0;
