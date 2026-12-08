@@ -6,6 +6,7 @@ import cn.nukkit.network.protocol.LevelChunkPacket12060;
 import cn.nukkit.network.protocol.SubChunkPacket;
 
 import javax.annotation.Nullable;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 
@@ -75,5 +76,9 @@ public class ChunkPacketCache {
 
     public boolean hasRequested(StaticVersion blockVersion) {
         return requestedVersions.contains(blockVersion);
+    }
+
+    public Set<StaticVersion> getRequestedVersions() {
+        return Collections.unmodifiableSet(requestedVersions);
     }
 }

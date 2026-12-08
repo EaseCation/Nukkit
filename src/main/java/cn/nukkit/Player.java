@@ -5335,10 +5335,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     /**
+     * 玩法/子类可覆写的实体视距上限（单位：区块），默认维持 {@link Server#ENTITY_VIEW_DISTANCE}。
+     */
+    protected int getMaxEntityViewDistance() {
+        return Server.ENTITY_VIEW_DISTANCE;
+    }
+
+    /**
      * @return entity render radius
      */
     public int getEntityViewDistance() {
-        return Math.min(Server.ENTITY_VIEW_DISTANCE, getViewDistance());
+        return Math.min(Math.max(1, getMaxEntityViewDistance()), getViewDistance());
     }
 
     @Override
@@ -6811,7 +6818,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     }
                 }
 
-                int scanRadius = Server.ENTITY_VIEW_DISTANCE;
+                int scanRadius = this.level != null ? this.level.getMaxEntityViewDistance() : Server.ENTITY_VIEW_DISTANCE;
                 for (int dx = -scanRadius; dx <= scanRadius; dx++) {
                     for (int dz = -scanRadius; dz <= scanRadius; dz++) {
                         if (dx * dx + dz * dz > scanRadius * scanRadius) {
