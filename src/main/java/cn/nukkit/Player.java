@@ -1380,8 +1380,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         loadQueue.clear();
         Long2BooleanMap lastChunk = new Long2BooleanOpenHashMap(this.usedChunks);
 
-        int centerX = this.getChunkOrderCenterX();
-        int centerZ = this.getChunkOrderCenterZ();
+        int centerX = this.getChunkX();
+        int centerZ = this.getChunkZ();
 
         int radius = spawned ? this.chunkRadius : Mth.ceil(Math.sqrt(spawnThreshold));
         int unloadRadius = radius + Math.max(0, this.getChunkUnloadHysteresis());
@@ -8511,20 +8511,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public int getMaxChunkRadiusOverride() {
         return -1;
-    }
-
-    /**
-     * 区块排序与卸载的中心区块 X；默认返回玩家当前所在区块 X，子类可在高视距固定 Publisher 场景下覆写。
-     */
-    protected int getChunkOrderCenterX() {
-        return this.getChunkX();
-    }
-
-    /**
-     * 区块排序与卸载的中心区块 Z；默认返回玩家当前所在区块 Z，子类可在高视距固定 Publisher 场景下覆写。
-     */
-    protected int getChunkOrderCenterZ() {
-        return this.getChunkZ();
     }
 
     public int getMaxViewDistance() {
