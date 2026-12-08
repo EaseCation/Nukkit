@@ -530,6 +530,13 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     public void invalidateNetworkCache() {
         this.networkRevision = NETWORK_REVISIONS.incrementAndGet();
         this.cachedData = null;
+        LevelProvider currentProvider = this.provider;
+        if (currentProvider != null) {
+            Level level = currentProvider.getLevel();
+            if (level != null) {
+                level.onChunkNetworkCacheInvalidated(this.x, this.z);
+            }
+        }
     }
 
     @Override

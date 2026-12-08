@@ -35,6 +35,7 @@ import cn.nukkit.level.format.anvil.Anvil;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.ChunkCachedData;
 import cn.nukkit.level.format.generic.ChunkPacketCache;
+import cn.nukkit.level.format.generic.SharedStaticChunkCache;
 import cn.nukkit.level.format.leveldb.LevelDB;
 import cn.nukkit.level.format.leveldb.LevelDB.DbInitData;
 import cn.nukkit.level.format.leveldb.LevelDB.SubProvider;
@@ -313,6 +314,15 @@ public class Level implements ChunkManager, Metadatable {
 
     private final Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
     private final LongSet chunkSendTasks = new LongOpenHashSet();
+
+    private volatile SharedStaticChunkCache sharedStaticChunkCache;
+    private final Object sharedCacheLock = new Object();
+    private final LongSet sharedCacheExcludedChunks = new LongOpenHashSet();
+    private final Set<StaticVersion> sharedStaticCacheTargetVersions = EnumSet.noneOf(StaticVersion.class);
+    private final LongArrayFIFOQueue staticChunkPrewarmQueue = new LongArrayFIFOQueue();
+    private final LongSet staticChunkPrewarmQueued = new LongOpenHashSet();
+    private int staticChunkPrewarmPerTick = 16;
+    private int maxEntityViewDistance = Server.ENTITY_VIEW_DISTANCE;
 
     private final Long2BooleanMap chunkPopulationQueue = new Long2BooleanOpenHashMap();
     private final Long2BooleanMap chunkPopulationLock = new Long2BooleanOpenHashMap();
@@ -779,6 +789,7 @@ public class Level implements ChunkManager, Metadatable {
             this.unloadChunk(chunk.getX(), chunk.getZ(), false);
         }
         this.updateBlockEntities.clear();
+        this.disableSharedStaticChunkCache();
         Arrays.fill(lastChunkPos, ChunkPosition.INVALID_CHUNK_POSITION);
         Arrays.fill(lastChunk, null);
 
@@ -1473,6 +1484,7 @@ public class Level implements ChunkManager, Metadatable {
 
         sendChangedBlocks();
 
+        this.processStaticChunkPrewarm();
         this.processChunkRequest();
 
         if (this.sleepTicks > 0 && --this.sleepTicks <= 0) {
@@ -3942,12 +3954,224 @@ public class Level implements ChunkManager, Metadatable {
             return false;
         }
         long index = Level.chunkHash(x, z);
+        if (this.cacheChunks && trySendCachedSubChunks(x, z, index, player, dimension)) {
+            return true;
+        }
         this.subChunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>())
                 .computeIfAbsent(loaderId, key -> Pair.of(player, new IntOpenHashSet()))
                 .right()
                 .add(dimension);
         this.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
         return true;
+    }
+
+    /**
+     * 当区块已加载且对应协议版本的编码包缓存已就绪时，在主线程直接投递子区块响应，免去 1 tick 排队延迟。
+     */
+    private boolean trySendCachedSubChunks(int x, int z, long index, Player player, int dimension) {
+        if (!player.isConnected() || !isCurrentChunkDimension(player, dimension)) {
+            return false;
+        }
+        StaticVersion blockVersion = player.getBlockVersion();
+        if (blockVersion == null) {
+            return false;
+        }
+        BaseFullChunk chunk = getChunk(x, z, false);
+        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
+        ChunkPacketCache packetCache;
+        if (cachedData == null || (packetCache = cachedData.getPacketCache()) == null) {
+            return false;
+        }
+        if (!packetCache.hasRequested(blockVersion)) {
+            return false;
+        }
+        player.sendSubChunks(dimension, x, z, cachedData.getSubChunkCount(), cachedData, cachedData.getHeightMapType(), cachedData.getHeightMapData());
+        return true;
+    }
+
+    @Nullable
+    private ChunkCachedData resolveCachedChunkData(@Nullable BaseFullChunk chunk, long index) {
+        if (chunk == null) {
+            return null;
+        }
+        ChunkCachedData local = chunk.getCachedData();
+        if (local != null) {
+            return local;
+        }
+        SharedStaticChunkCache shared = this.sharedStaticChunkCache;
+        if (shared != null && !isChunkExcludedFromSharedCache(index)) {
+            return shared.get(index);
+        }
+        return null;
+    }
+
+    public int getMaxEntityViewDistance() {
+        return this.maxEntityViewDistance;
+    }
+
+    public void setMaxEntityViewDistance(int maxEntityViewDistance) {
+        this.maxEntityViewDistance = Mth.clamp(maxEntityViewDistance, 1, Player.MAX_VIEW_DISTANCE);
+    }
+
+    /**
+     * 启用跨房共享静态只读区块缓存池；动态区块排除集中的区块及运行期被修改的区块自动旁路共享缓存。
+     */
+    public void enableSharedStaticChunkCache(@Nullable SharedStaticChunkCache cache, @Nullable LongSet dynamicExcludedChunks) {
+        synchronized (this.sharedCacheLock) {
+            this.sharedStaticChunkCache = cache;
+            this.sharedCacheExcludedChunks.clear();
+            if (dynamicExcludedChunks != null) {
+                this.sharedCacheExcludedChunks.addAll(dynamicExcludedChunks);
+            }
+            if (cache == null) {
+                this.sharedStaticCacheTargetVersions.clear();
+                this.staticChunkPrewarmQueue.clear();
+                this.staticChunkPrewarmQueued.clear();
+            }
+        }
+    }
+
+    public void disableSharedStaticChunkCache() {
+        enableSharedStaticChunkCache(null, null);
+    }
+
+    @Nullable
+    public SharedStaticChunkCache getSharedStaticChunkCache() {
+        return this.sharedStaticChunkCache;
+    }
+
+    public boolean isChunkExcludedFromSharedCache(long index) {
+        if (this.sharedStaticChunkCache == null) {
+            return true;
+        }
+        synchronized (this.sharedCacheLock) {
+            return this.sharedCacheExcludedChunks.contains(index);
+        }
+    }
+
+    public void markChunkDynamicForSharedCache(int chunkX, int chunkZ) {
+        if (this.sharedStaticChunkCache == null) {
+            return;
+        }
+        long index = Level.chunkHash(chunkX, chunkZ);
+        synchronized (this.sharedCacheLock) {
+            this.sharedCacheExcludedChunks.add(index);
+        }
+    }
+
+    public void onChunkNetworkCacheInvalidated(int chunkX, int chunkZ) {
+        if (this.sharedStaticChunkCache == null) {
+            return;
+        }
+        long index = Level.chunkHash(chunkX, chunkZ);
+        synchronized (this.sharedCacheLock) {
+            this.sharedCacheExcludedChunks.add(index);
+        }
+    }
+
+    /**
+     * 为 ChunkRequestTask 合并静态缓存目标版本与已有共享版本，保证多版本编码单调递增不退化。
+     */
+    public void collectExtraChunkRequestVersions(int chunkX, int chunkZ, Set<StaticVersion> out) {
+        SharedStaticChunkCache shared = this.sharedStaticChunkCache;
+        if (shared == null) {
+            return;
+        }
+        long index = Level.chunkHash(chunkX, chunkZ);
+        synchronized (this.sharedCacheLock) {
+            if (this.sharedCacheExcludedChunks.contains(index)) {
+                return;
+            }
+            out.addAll(this.sharedStaticCacheTargetVersions);
+        }
+        ChunkCachedData existing = shared.get(index);
+        if (existing != null && existing.getPacketCache() != null) {
+            out.addAll(existing.getPacketCache().getRequestedVersions());
+        }
+    }
+
+    /**
+     * 按批次异步预热静态区块至跨房共享缓存；已覆盖目标版本的区块和动态排除区块自动跳过。
+     * @return 实际入队待预热的区块数量
+     */
+    public int scheduleSharedStaticChunkPrewarm(long[] chunkHashes, Set<StaticVersion> targetVersions, int chunksPerTick) {
+        SharedStaticChunkCache shared = this.sharedStaticChunkCache;
+        if (shared == null || chunkHashes == null || chunkHashes.length == 0 || !this.cacheChunks) {
+            return 0;
+        }
+        int enqueued = 0;
+        synchronized (this.sharedCacheLock) {
+            if (targetVersions != null && !targetVersions.isEmpty()) {
+                this.sharedStaticCacheTargetVersions.addAll(targetVersions);
+            }
+            this.staticChunkPrewarmPerTick = Mth.clamp(chunksPerTick, 1, 64);
+            for (long index : chunkHashes) {
+                if (this.sharedCacheExcludedChunks.contains(index)) {
+                    continue;
+                }
+                if (shared.hasAllVersions(index, this.sharedStaticCacheTargetVersions)) {
+                    continue;
+                }
+                if (this.staticChunkPrewarmQueued.add(index)) {
+                    this.staticChunkPrewarmQueue.enqueue(index);
+                    enqueued++;
+                }
+            }
+        }
+        return enqueued;
+    }
+
+    private void processStaticChunkPrewarm() {
+        SharedStaticChunkCache shared = this.sharedStaticChunkCache;
+        if (shared == null || !this.cacheChunks || this.provider == null) {
+            return;
+        }
+        int scheduled = 0;
+        int limit = this.staticChunkPrewarmPerTick;
+        while (scheduled < limit) {
+            long index;
+            boolean excluded;
+            boolean alreadyCovered;
+            synchronized (this.sharedCacheLock) {
+                if (this.staticChunkPrewarmQueue.isEmpty()) {
+                    break;
+                }
+                index = this.staticChunkPrewarmQueue.dequeueLong();
+                this.staticChunkPrewarmQueued.remove(index);
+                excluded = this.sharedCacheExcludedChunks.contains(index);
+                alreadyCovered = !excluded && shared.hasAllVersions(index, this.sharedStaticCacheTargetVersions);
+            }
+            if (excluded || alreadyCovered) {
+                continue;
+            }
+            if (this.chunkSendTasks.contains(index) || this.chunkSendQueue.containsKey(index)) {
+                continue;
+            }
+            int x = getHashX(index);
+            int z = getHashZ(index);
+            if (getChunk(x, z, false) == null) {
+                continue;
+            }
+            this.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
+            scheduled++;
+        }
+    }
+
+    private boolean needsSharedStaticPrewarm(long index, ChunkPacketCache packetCache) {
+        if (this.sharedStaticChunkCache == null) {
+            return false;
+        }
+        synchronized (this.sharedCacheLock) {
+            if (this.sharedCacheExcludedChunks.contains(index) || this.sharedStaticCacheTargetVersions.isEmpty()) {
+                return false;
+            }
+            for (StaticVersion version : this.sharedStaticCacheTargetVersions) {
+                if (!packetCache.hasRequested(version)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     public void requestChunk(int x, int z, Player player) {
@@ -3990,7 +4214,7 @@ public class Level implements ChunkManager, Metadatable {
         if (chunk == null) {
             return false;
         }
-        ChunkCachedData cachedData = chunk.getCachedData();
+        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
         ChunkPacketCache packetCache;
         if (cachedData == null || (packetCache = cachedData.getPacketCache()) == null) {
             return false;
@@ -4086,7 +4310,7 @@ public class Level implements ChunkManager, Metadatable {
             int z = getHashZ(index);
             BaseFullChunk chunk = getChunk(x, z);
             if (chunk != null) {
-                ChunkCachedData cachedData = chunk.getCachedData();
+                ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
                 ChunkPacketCache packetCache;
                 if (cachedData != null && (packetCache = cachedData.getPacketCache()) != null) {
                     int subChunkCount = cachedData.getSubChunkCount();
@@ -4176,9 +4400,14 @@ public class Level implements ChunkManager, Metadatable {
                     }
 
                     if (!requestFullChunk && !requestSubChunks) {
-                        it.remove();
-                        this.chunkSendTasks.remove(index);
-                        continue;
+                        if (entry.getValue().isEmpty() && this.subChunkSendQueue.get(index) == null
+                                && needsSharedStaticPrewarm(index, packetCache)) {
+                            requestFullChunk = true;
+                        } else {
+                            it.remove();
+                            this.chunkSendTasks.remove(index);
+                            continue;
+                        }
                     }
                 }
             }
@@ -4263,6 +4492,10 @@ public class Level implements ChunkManager, Metadatable {
             // 序列化期间区块内容或方块实体数据发生过变化时，这份数据不能进缓存
             if (chunk != null && chunk.getNetworkRevision() == networkRevision) {
                 chunk.setCachedData(cachedData);
+                SharedStaticChunkCache shared = this.sharedStaticChunkCache;
+                if (shared != null && cachedData.getPacketCache() != null && !isChunkExcludedFromSharedCache(index)) {
+                    shared.putOrUpgrade(index, cachedData);
+                }
             }
         }
 

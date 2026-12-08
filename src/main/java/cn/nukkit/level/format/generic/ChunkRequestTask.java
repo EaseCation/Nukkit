@@ -77,6 +77,7 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         level = provider.getLevel();
         this.requestedVersions = EnumSet.copyOf(PRELOAD_VERSIONS);
         this.requestedVersions.addAll(level.getRequestChunkVersions().keySet());
+        level.collectExtraChunkRequestVersions(chunkX, chunkZ, this.requestedVersions);
         networkRevision = chunk.getNetworkRevision();
     }
 
