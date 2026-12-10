@@ -3939,7 +3939,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                     }
                     if (inv instanceof PlayerInventory) {
+                        boolean sameActiveMainHandSlot = inv == this.inventory
+                                && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot
+                                && this.isUsingItem() && this.getUsingItemHand() == ItemUseHand.MAIN_HAND;
                         boolean equipped = ((PlayerInventory) inv).equipItem(mobEquipmentPacket.hotbarSlot);
+                        // 旧输入路径仍派发选槽事件；只有同槽且物品栈未变的成功回报才保留使用计时。
+                        if (sameActiveMainHandSlot && equipped
+                                && this.inventory == inv
+                                && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot
+                                && item.equalsExact(inv.getItem(mobEquipmentPacket.hotbarSlot))) {
+                            break;
+                        }
                         if (this.isMainThreadInputEnabled() && !equipped) {
                             break;
                         }
