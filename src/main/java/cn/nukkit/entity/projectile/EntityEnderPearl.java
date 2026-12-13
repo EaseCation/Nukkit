@@ -25,7 +25,7 @@ public class EntityEnderPearl extends EntityProjectile {
 
     private static final double PUSH_EPSILON = 0.01;
     private static final double MAX_HORIZONTAL_ADJUST_SQUARED = 1.25 * 1.25;
-    private static final double MAX_STEP_UP = 0.55;
+    private static final double MAX_STEP_UP = 0.56;
     private static final double EXTRA_DROP_ALLOWANCE = 0.35;
     private static final double ANCHOR_BACK_OFFSET = 0.15;
     private static final double[] BACKTRACK_STEPS = {0.25, 0.5, 0.75, 1.0};
@@ -167,11 +167,11 @@ public class EntityEnderPearl extends EntityProjectile {
                     case UP -> candY = Math.max(candY, hitBox.getMaxY() + PUSH_EPSILON);
                     case DOWN -> candY = Math.min(candY, hitBox.getMinY() - height - PUSH_EPSILON);
                 }
+                double ledgeY = hitBox.getMaxY() + PUSH_EPSILON;
                 if (face.getHorizontalIndex() >= 0
-                        && hitBox.getMaxY() - origin.y >= -PUSH_EPSILON
-                        && hitBox.getMaxY() - origin.y <= MAX_STEP_UP
+                        && ledgeY - origin.y >= 0
+                        && ledgeY - origin.y <= MAX_STEP_UP
                         && !this.hasSupportBelow(player, candX, candY, candZ, halfWidth, 2.0)) {
-                    double ledgeY = hitBox.getMaxY() + PUSH_EPSILON;
                     if (this.isValidCandidate(player, origin, anchor, origin.x, ledgeY, origin.z, halfWidth, height)
                             && this.hasSupportBelow(player, origin.x, ledgeY, origin.z, halfWidth, 0.25)) {
                         return new Vector3(origin.x, ledgeY, origin.z);
