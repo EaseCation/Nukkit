@@ -154,7 +154,7 @@ public class EntityEnderPearl extends EntityProjectile {
         double candY = origin.y;
         double candZ = origin.z;
 
-        // 1. 优先沿撞击面法线将玩家碰撞箱推离撞击方块
+        // 1. 优先沿撞击面法线将玩家碰撞箱推离撞击方块；若撞击悬空岛屿侧面上沿，优先抬升到方块顶面边缘避免把玩家推出虚空
         if (this.lastBlockHit != null && this.lastBlockHit.block != null) {
             BlockFace face = BlockFace.fromIndex(this.lastBlockHit.sideHit);
             AxisAlignedBB hitBox = this.lastBlockHit.block.getBoundingBox();
@@ -166,6 +166,16 @@ public class EntityEnderPearl extends EntityProjectile {
                     case NORTH -> candZ = Math.min(candZ, hitBox.getMinZ() - halfWidth - PUSH_EPSILON);
                     case UP -> candY = Math.max(candY, hitBox.getMaxY() + PUSH_EPSILON);
                     case DOWN -> candY = Math.min(candY, hitBox.getMinY() - height - PUSH_EPSILON);
+                }
+                if (face.getHorizontalIndex() >= 0
+                        && hitBox.getMaxY() - origin.y >= -PUSH_EPSILON
+                        && hitBox.getMaxY() - origin.y <= MAX_STEP_UP
+                        && !this.hasSupportBelow(player, candX, candY, candZ, halfWidth, 2.0)) {
+                    double ledgeY = hitBox.getMaxY() + PUSH_EPSILON;
+                    if (this.isValidCandidate(player, origin, anchor, origin.x, ledgeY, origin.z, halfWidth, height)
+                            && this.hasSupportBelow(player, origin.x, ledgeY, origin.z, halfWidth, 0.25)) {
+                        return new Vector3(origin.x, ledgeY, origin.z);
+                    }
                 }
             }
         }
@@ -332,6 +342,14 @@ public class EntityEnderPearl extends EntityProjectile {
         double dx = x - origin.x;
         double dz = z - origin.z;
         return dx * dx + dz * dz <= MAX_HORIZONTAL_ADJUST_SQUARED;
+    }
+
+    private boolean hasSupportBelow(Player player, double x, double y, double z, double halfWidth, double depth) {
+        AxisAlignedBB supportProbe = new SimpleAxisAlignedBB(
+                x - halfWidth, y - depth, z - halfWidth,
+                x + halfWidth, y + PUSH_EPSILON, z + halfWidth
+        );
+        return this.level.getCollisionCubes(player, supportProbe, false).length > 0;
     }
 
     private boolean isPositionFree(Player player, double x, double y, double z, double halfWidth, double height) {
