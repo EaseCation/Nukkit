@@ -12,7 +12,7 @@ byte-buddy = "1.18.17"
 [plugins]
 shadow = { id = "com.gradleup.shadow", version = "9.6.1" }
 git = { id = "com.gorylenko.gradle-git-properties", version = "4.0.1" }
-versions = { id = "com.github.ben-manes.versions", version = "0.67.0" }
+versions = { id = "io.github.ben-manes.versions", version = "0.67.0" }
 
 [libraries]
 apache-commons-compress = { module = "org.apache.commons:commons-compress", version = "1.28.0" }
