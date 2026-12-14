@@ -252,6 +252,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private long actionSequence;
     private final ItemUseHandState itemUseHandState = new ItemUseHandState();
     private Item usingItemSnapshot = Items.air();
+    @Nullable
+    private ClientFoodUse clientFoodUse;
 
     protected Vector3 sleeping = null;
     protected Long clientID;
@@ -927,7 +929,70 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.usingItemSnapshot = value && this.itemUseHandState.isUsingOffhand()
                 ? this.inventory.getItemInHand().clone()
                 : Items.air();
+        this.clientFoodUse = null;
+        if (value && !this.isUsingOffhandItem() && this.inventory != null && this.supportsClientFoodClock()) {
+            Item held = this.inventory.getItemInHand();
+            if (held instanceof ItemEdible && !held.isNull()) {
+                this.clientFoodUse = new ClientFoodUse(held, this.inventory.getHeldItemIndex(),
+                        this.getMovementEpoch(), this.actionSequence);
+            }
+        }
         this.setDataFlag(DATA_FLAG_ACTION, value);
+    }
+
+    /** 只有能从输入帧报告进食起点的协议使用客户端时钟。 */
+    protected boolean supportsClientFoodClock() {
+        return false;
+    }
+
+    /** 接入层在收到合法输入后推进当前这口。重复、回退和跳过的 tick 不会补成输入帧。 */
+    protected final void observeClientFoodInput(long tick, boolean startUsingItem) {
+        ClientFoodUse use = this.clientFoodUse;
+        if (!this.ownsClientFoodUse(use) || !this.isUsingItem() || tick <= use.lastTick) {
+            return;
+        }
+        if (use.frames == 0 && (!startUsingItem || !use.item.equals(this.inventory.getItemInHand()))) {
+            return;
+        }
+        use.lastTick = tick;
+        if (use.frames < use.item.getUseDuration()) {
+            use.frames++;
+        }
+    }
+
+    private boolean ownsClientFoodUse(@Nullable ClientFoodUse use) {
+        return use != null && !this.isOffhandItemInteraction()
+                && this.actionSequence == use.actionSequence && this.getMovementEpoch() == use.movementEpoch
+                && this.inventory.getHeldItemIndex() == use.slot;
+    }
+
+    private boolean usesClientFoodClock(Item item) {
+        return item instanceof ItemEdible && !item.isNull() && this.supportsClientFoodClock()
+                && !this.isOffhandItemInteraction();
+    }
+
+    private int getClientFoodUseTicks(Item item) {
+        ClientFoodUse use = this.clientFoodUse;
+        if (this.ownsClientFoodUse(use)) {
+            return use.item.equals(item) ? use.frames : 0;
+        }
+        return this.usesClientFoodClock(item) ? 0 : -1;
+    }
+
+    private static final class ClientFoodUse {
+        private final Item item;
+        private final int slot;
+        private final long movementEpoch;
+        private final long actionSequence;
+        private long lastTick = -1;
+        private int frames;
+
+        private ClientFoodUse(Item item, int slot, long movementEpoch, long actionSequence) {
+            this.item = item;
+            this.slot = slot;
+            this.movementEpoch = movementEpoch;
+            this.actionSequence = actionSequence;
+        }
     }
 
     public boolean supportsExplicitItemUseHand() {
@@ -2714,12 +2779,36 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && this.getMovementEpoch() == movementEpoch;
     }
 
-    /** 完成一次使用后只续接仍属于当前手的状态，不把来源身份锁定到整段蓄力。 */
+    /** 合法的对空使用开启食用周期，重复点击由当前周期继续等待结算。 */
+    protected final void startOrCompleteItemUse(Item item, boolean explicitShieldUse) {
+        ClientFoodUse use = this.clientFoodUse;
+        if (this.usesClientFoodClock(item)) {
+            if (!this.isUsingItem() || !this.ownsClientFoodUse(use) || !use.item.equals(item)) {
+                this.setUsingItem(true);
+            }
+            return;
+        }
+        if (!this.isUsingItem() || this.ownsClientFoodUse(use)) {
+            this.setUsingItem(item.canRelease() || explicitShieldUse);
+            return;
+        }
+        int ticksUsed = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
+        this.completeItemUse(item, ticksUsed, explicitShieldUse);
+    }
+
+    /** 完成一次使用后只续接仍属于当前手的状态。 */
     protected final void completeItemUse(Item item, int ticksUsed, boolean explicitShieldUse) {
         this.completeItemUse(item, ticksUsed, explicitShieldUse, true);
     }
 
     private boolean completeItemUse(Item item, int ticksUsed, boolean explicitShieldUse, boolean continueUsing) {
+        int clientTicks = this.getClientFoodUseTicks(item);
+        if (clientTicks >= 0) {
+            if (clientTicks < item.getUseDuration()) {
+                return false;
+            }
+            ticksUsed = clientTicks;
+        }
         InventorySlotReference source = (this.isMainThreadInputEnabled() || this.isServerAuthoritativeInventoryEnabled() || !continueUsing) ? this.inventory.captureHeldItem() : null;
         long movementEpoch = source == null ? 0 : this.getMovementEpoch();
         this.setUsingItem(false);
@@ -2801,7 +2890,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!item.canRelease() || duration <= 0) {
             return true;
         }
-        if (this.getInputTick() - this.startActionInputTick < duration) {
+        int clientTicks = this.getClientFoodUseTicks(item);
+        int ticksUsed = clientTicks >= 0 ? clientTicks : this.getInputTick() - this.startActionInputTick;
+        if (ticksUsed < duration) {
             return false;
         }
         Level origin = this.level;
@@ -2832,8 +2923,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (!item.canRelease()) {
                 return false;
             }
+            int clientTicks = this.getClientFoodUseTicks(item);
             // 挖掘前结算与开始使用可能分属补充阶段和世界阶段，两端都按输入 tick 计数。
-            int ticksUsed = finishBeforeBreaking ? this.getInputTick() - this.startActionInputTick : this.server.getTick() - this.startAction;
+            int ticksUsed = clientTicks >= 0 ? clientTicks
+                    : (finishBeforeBreaking ? this.getInputTick() - this.startActionInputTick : this.server.getTick() - this.startAction);
             int timeUsedTicks = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
             if (!this.isSpectator()) {
                 item.onUsing(this, timeUsedTicks);
@@ -2842,7 +2935,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 return false;
             }
             int useDuration = item.getUseDuration();
-            if (useDuration <= 0 || (finishBeforeBreaking ? ticksUsed < useDuration : ticksUsed <= useDuration)) {
+            if (useDuration <= 0 || ticksUsed < useDuration
+                    || (clientTicks < 0 && !finishBeforeBreaking && ticksUsed == useDuration)) {
                 return false;
             }
             Vector3 directionVector = this.getDirectionVector();
@@ -3933,9 +4027,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         return;
                     }
 
-                    // 新输入路径已可能从使用事务完成选槽，后到同槽回声不能再次中断使用。
-                    if (this.isMainThreadInputEnabled() && inv == this.inventory
-                            && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot) {
+                    // 已验证物品一致的基岩同槽包只是装备回声，两种输入模式都保留当前使用状态。
+                    if (inv == this.inventory && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot
+                            && (this.isMainThreadInputEnabled() || !this.isJavaClient())) {
                         break;
                     }
                     if (inv instanceof PlayerInventory) {
