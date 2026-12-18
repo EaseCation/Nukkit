@@ -2,8 +2,8 @@ package cn.nukkit.scheduler;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockLiquid;
-import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.level.Level;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.utils.BlockUpdateEntry;
 import org.junit.jupiter.api.Test;
@@ -312,5 +312,89 @@ class BlockUpdateSchedulerTest {
 
         scheduler.tick(7);
         verify(water, times(8)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+    }
+
+    @Test
+    void sameTickUpdateCanRescheduleSiblingNonLiquidBlockRegardlessOfLiquidBudget() {
+        for (int budget : new int[]{512, 0}) {
+            Level level = mockLoadedLevel();
+            when(level.getMaxLiquidScheduledUpdatesPerTick()).thenReturn(budget);
+
+            Block blockA = mockBlock(Block.REDSTONE_TORCH);
+            Block blockB = mockBlock(Block.REDSTONE_WIRE);
+            Vector3 posA = new Vector3(1, 64, 0);
+            Vector3 posB = new Vector3(2, 64, 0);
+            when(level.getBlock(posA)).thenReturn(blockA);
+            when(level.getBlock(posB)).thenReturn(blockB);
+
+            BlockUpdateScheduler scheduler = new BlockUpdateScheduler(level, 0);
+            when(blockA.onUpdate(Level.BLOCK_UPDATE_SCHEDULED)).thenAnswer(invocation -> {
+                // 模拟 Level.scheduleUpdate 的去重检查：同 tick 靠后的普通方块此时已出待调度索引。
+                BlockUpdateEntry nextB = new BlockUpdateEntry(posB, blockB, 6, 0);
+                if (!scheduler.contains(nextB)) {
+                    scheduler.add(nextB);
+                }
+                return 0;
+            });
+
+            scheduler.add(new BlockUpdateEntry(posA, blockA, 1, 0));
+            scheduler.add(new BlockUpdateEntry(posB, blockB, 1, 0));
+
+            scheduler.tick(1);
+            verify(blockA, times(1)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+            verify(blockB, times(1)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+            assertTrue(scheduler.contains(new BlockUpdateEntry(posB, blockB)),
+                    "Sibling non-liquid block rescheduled for tick 6 must remain queued (budget=" + budget + ")");
+
+            scheduler.tick(6);
+            verify(blockB, times(2)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+            assertFalse(scheduler.contains(new BlockUpdateEntry(posB, blockB)));
+        }
+    }
+
+    @Test
+    void reschedulingDeferredSiblingLiquidPreservesBothDeferredAndFutureUpdates() {
+        Level level = mockLoadedLevel();
+        when(level.getMaxLiquidScheduledUpdatesPerTick()).thenReturn(1);
+
+        Block trigger = mockBlock(Block.REDSTONE_WIRE);
+        BlockLiquid water1 = mockLiquid(Block.FLOWING_WATER);
+        BlockLiquid water2 = mockLiquid(Block.FLOWING_WATER);
+        Vector3 triggerPos = new Vector3(0, 64, 0);
+        Vector3 water1Pos = new Vector3(1, 64, 0);
+        Vector3 water2Pos = new Vector3(2, 64, 0);
+        when(level.getBlock(triggerPos)).thenReturn(trigger);
+        when(level.getBlock(water1Pos)).thenReturn(water1);
+        when(level.getBlock(water2Pos)).thenReturn(water2);
+
+        BlockUpdateScheduler scheduler = new BlockUpdateScheduler(level, 0);
+        when(trigger.onUpdate(Level.BLOCK_UPDATE_SCHEDULED)).thenAnswer(invocation -> {
+            BlockUpdateEntry futureWater2 = new BlockUpdateEntry(water2Pos, water2, 6, 0);
+            if (!scheduler.contains(futureWater2)) {
+                scheduler.add(futureWater2);
+            }
+            return 0;
+        });
+
+        scheduler.add(new BlockUpdateEntry(triggerPos, trigger, 1, 0));
+        scheduler.add(new BlockUpdateEntry(water1Pos, water1, 1, 0));
+        scheduler.add(new BlockUpdateEntry(water2Pos, water2, 1, 0));
+
+        // 第 1 tick：trigger 与 water1 执行，water2 超预算进入结转队列且保留第 6 tick 的新调度。
+        scheduler.tick(1);
+        verify(trigger, times(1)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+        verify(water1, times(1)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+        verify(water2, times(0)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+        assertTrue(scheduler.contains(new BlockUpdateEntry(water2Pos, water2)));
+
+        // 第 2 tick：结转的 water2 执行第 1 次，但第 6 tick 调度仍留在索引中。
+        scheduler.tick(2);
+        verify(water2, times(1)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+        assertTrue(scheduler.contains(new BlockUpdateEntry(water2Pos, water2)));
+
+        // 第 6 tick：后续调度执行第 2 次，索引彻底清空。
+        scheduler.tick(6);
+        verify(water2, times(2)).onUpdate(Level.BLOCK_UPDATE_SCHEDULED);
+        assertFalse(scheduler.contains(new BlockUpdateEntry(water2Pos, water2)));
     }
 }
