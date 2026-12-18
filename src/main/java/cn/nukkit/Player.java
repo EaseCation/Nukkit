@@ -1193,6 +1193,33 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return true;
     }
 
+    /**
+     * 统一判断某区块在以 (centerX, centerZ) 为中心时是否应发送/保留，避免发送过滤与传送完成条件分叉。
+     */
+    protected boolean shouldOrderChunk(int chunkX, int chunkZ, int centerX, int centerZ) {
+        return (chunkX == centerX && chunkZ == centerZ) || this.shouldSendChunk(chunkX, chunkZ);
+    }
+
+    /**
+     * 检查传送落点 3x3 范围内全部获准发送的必需区块是否均已投递完成。
+     */
+    protected boolean areTeleportChunksLoaded(int centerChunkX, int centerChunkZ) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                int targetChunkX = centerChunkX + dx;
+                int targetChunkZ = centerChunkZ + dz;
+                if (!this.shouldOrderChunk(targetChunkX, targetChunkZ, centerChunkX, centerChunkZ)) {
+                    continue;
+                }
+                long index = Level.chunkHash(targetChunkX, targetChunkZ);
+                if (!this.usedChunks.get(index)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     protected boolean sendQueuedChunk() {
         if (!this.canSendQueuedChunk()) {
             return false;
@@ -1395,7 +1422,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 int distanceSqr = xx + z * z;
                 if (distanceSqr <= radiusSqr) {
                     int chunkZ = z + centerZ;
-                    if ((x != 0 || z != 0) && !this.shouldSendChunk(chunkX, chunkZ)) {
+                    if (!this.shouldOrderChunk(chunkX, chunkZ, centerX, centerZ)) {
                         continue;
                     }
                     long index = Level.chunkHash(chunkX, chunkZ);
@@ -1420,7 +1447,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 int dx = chunkX - centerX;
                 int dz = chunkZ - centerZ;
                 if (dx * dx + dz * dz <= unloadRadiusSqr
-                        && ((dx == 0 && dz == 0) || this.shouldSendChunk(chunkX, chunkZ))) {
+                        && this.shouldOrderChunk(chunkX, chunkZ, centerX, centerZ)) {
                     continue;
                 }
             }
@@ -6848,8 +6875,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     protected boolean checkTeleportPosition() {
         if (this.teleportPosition != null) {
-            int chunkX = (int) this.teleportPosition.x >> 4;
-            int chunkZ = (int) this.teleportPosition.z >> 4;
+            int chunkX = Mth.floor(this.teleportPosition.x) >> 4;
+            int chunkZ = Mth.floor(this.teleportPosition.z) >> 4;
 
             long centerChunkIndex = Level.chunkHash(chunkX, chunkZ);
             if (!this.usedChunks.get(centerChunkIndex)) {
@@ -6861,13 +6888,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.teleportChunkLoaded = false;
             }
 
-            for (int X = -1; X <= 1; ++X) {
-                for (int Z = -1; Z <= 1; ++Z) {
-                    long index = Level.chunkHash(chunkX + X, chunkZ + Z);
-                    if (!this.usedChunks.get(index)) {
-                        return false;
-                    }
-                }
+            if (!this.areTeleportChunksLoaded(chunkX, chunkZ)) {
+                return false;
             }
 
             this.spawnToAll();
