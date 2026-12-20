@@ -79,6 +79,10 @@ public class BlockUpdateScheduler {
         try {
             lastTick = tick;
             if (updates != null) {
+                // 恢复整批到期先出索引语义，保证同 tick 前置方块回调可正常为靠后方块安排后续 tick 更新。
+                for (BlockUpdateEntry entry : updates) {
+                    decrementQueuedCount(entry);
+                }
                 Iterator<BlockUpdateEntry> updateIterator = updates.iterator();
 
                 while (updateIterator.hasNext()) {
@@ -87,21 +91,16 @@ public class BlockUpdateScheduler {
 
                     if (liquidBudget > 0 && entry.block instanceof BlockLiquid && liquidExecuted >= liquidBudget) {
                         deferredLiquidUpdates.addLast(entry);
+                        queuedEntryCounts.addTo(entry, 1);
                         continue;
                     }
 
-                    decrementQueuedCount(entry);
                     if (executeEntry(entry)) {
                         liquidExecuted++;
                     }
                 }
             }
         } finally {
-            if (updates != null && !updates.isEmpty()) {
-                for (BlockUpdateEntry remaining : updates) {
-                    decrementQueuedCount(remaining);
-                }
-            }
             pendingUpdates = null;
         }
         return liquidExecuted;
