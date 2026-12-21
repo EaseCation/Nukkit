@@ -7985,7 +7985,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void setIsNetEaseClient(boolean netEaseClient) {
-        isNetEaseClient = netEaseClient;
+        boolean previousNetEase = this.isNetEaseClient();
+        this.isNetEaseClient = netEaseClient;
+        boolean currentNetEase = this.isNetEaseClient();
+        if (previousNetEase == currentNetEase || this.blockVersion == null) {
+            return;
+        }
+        StaticVersion updatedVersion = StaticVersion.fromProtocol(this.protocol, currentNetEase);
+        if (updatedVersion == this.blockVersion) {
+            return;
+        }
+        // 登录后期（如账号信息回填）变更中国版标记时，同步更新静态调色盘版本与世界版本订阅，避免沿用国际版 Runtime ID。
+        Level currentLevel = this.level;
+        if (currentLevel != null && !this.isClosed()) {
+            currentLevel.onPlayerRemove(this);
+        }
+        this.blockVersion = updatedVersion;
+        if (currentLevel != null && !this.isClosed()) {
+            currentLevel.onPlayerAdd(this);
+        }
     }
 
     /**
