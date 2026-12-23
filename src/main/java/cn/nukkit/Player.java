@@ -2286,15 +2286,20 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             tickDistanceSquared = tickDx * tickDx + tickDy * tickDy + tickDz * tickDz;
         }
         boolean revert = false;
+        @Nullable PlayerMovementRejectedEvent.Reason rejectReason = null;
         double movementTicks = clientTimedInput ? 1 : tickDiff;
-        if (clientTimedInput && this.pendingMovementClientTick < this.committedMovementClientTick
-                || tickDistanceSquared / (movementTicks * movementTicks) > 225) {
+        if (clientTimedInput && this.pendingMovementClientTick < this.committedMovementClientTick) {
             revert = true;
+            rejectReason = PlayerMovementRejectedEvent.Reason.STALE_CLIENT_TICK;
+        } else if (tickDistanceSquared / (movementTicks * movementTicks) > 225) {
+            revert = true;
+            rejectReason = PlayerMovementRejectedEvent.Reason.TOO_FAR;
         } else {
             if (this.chunk == null || !this.chunk.isGenerated()) {
                 BaseFullChunk chunk = this.level.getChunk((int) newPos.x >> 4, (int) newPos.z >> 4, false);
                 if (chunk == null || !chunk.isGenerated()) {
                     revert = true;
+                    rejectReason = PlayerMovementRejectedEvent.Reason.CHUNK_NOT_READY;
                     this.nextChunkOrderRun = 0;
                 } else {
                     if (this.chunk != null) {
@@ -2344,6 +2349,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                                 revert = ev.isRevert();
 
                                 if (revert) {
+                                    rejectReason = PlayerMovementRejectedEvent.Reason.INVALID_MOVE;
                                     log.warn(this.getServer().getLanguage().translate("nukkit.player.invalidMove", this.getName()));
                                 }
                             }
@@ -2409,11 +2415,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         }
                         if (guardedInput && !teleported) {
                             revert = true;
+                            rejectReason = PlayerMovementRejectedEvent.Reason.TELEPORT_FAILED;
                         }
                     } else if (!guardedInput) {
                         this.addMovement(this.x, this.y, this.z, this.yaw, this.pitch, this.yaw);
                     }
                 } else {
+                    rejectReason = PlayerMovementRejectedEvent.Reason.MOVE_CANCELLED;
                     this.blocksAround = blocksAround;
                     this.collisionBlocks = collidingBlocks;
                 }
@@ -2491,6 +2499,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.updateInputMovementSpeed();
         }
         this.clearPendingMovement();
+        if (rejectReason != null) {
+            // 状态已全部恢复后再通知，监听方不会看到中间位置。
+            this.server.getPluginManager().callEvent(new PlayerMovementRejectedEvent(this, from, newPos, rejectReason));
+        }
         return revert ? MovementCommitResult.REJECTED
                 : changed ? MovementCommitResult.APPLIED : MovementCommitResult.UNCHANGED;
     }
