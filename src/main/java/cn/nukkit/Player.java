@@ -2296,7 +2296,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             rejectReason = PlayerMovementRejectedEvent.Reason.TOO_FAR;
         } else {
             if (this.chunk == null || !this.chunk.isGenerated()) {
-                BaseFullChunk chunk = this.level.getChunk((int) newPos.x >> 4, (int) newPos.z >> 4, false);
+                BaseFullChunk chunk = this.level.getChunk(newPos.getChunkX(), newPos.getChunkZ(), false);
                 if (chunk == null || !chunk.isGenerated()) {
                     revert = true;
                     rejectReason = PlayerMovementRejectedEvent.Reason.CHUNK_NOT_READY;
@@ -3524,7 +3524,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         ListTag<DoubleTag> posList = nbt.getList("Pos", DoubleTag.class);
 
-        super.init(this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true), nbt);
+        int chunkX = Mth.floor(posList.get(0).data) >> 4;
+        int chunkZ = Mth.floor(posList.get(2).data) >> 4;
+        super.init(this.level.getChunk(chunkX, chunkZ, true), nbt);
 
         if (!this.namedTag.contains("foodLevel")) {
             this.namedTag.putInt("foodLevel", 20);
@@ -6816,8 +6818,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (this.level == null) {
             return;
         }
-        int chunkX = (int) this.x >> 4;
-        int chunkZ = (int) this.z >> 4;
+        int chunkX = this.getChunkX();
+        int chunkZ = this.getChunkZ();
         if (this.chunk == null
                 || this.chunk.getX() != chunkX
                 || this.chunk.getZ() != chunkZ

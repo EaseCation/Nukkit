@@ -63,7 +63,7 @@ public class PlayerEnderChestInventory extends BaseInventory {
             Level level = this.getHolder().getLevel();
             if (level != null) {
                 level.addLevelSoundEvent(this.getHolder().blockCenter(), LevelSoundEventPacket.SOUND_ENDERCHEST_OPEN);
-                level.addChunkPacket((int) this.getHolder().getX() >> 4, (int) this.getHolder().getZ() >> 4, blockEventPacket);
+                level.addChunkPacket(chest.getChunkX(), chest.getChunkZ(), blockEventPacket);
             }
         }
     }
@@ -95,7 +95,7 @@ public class PlayerEnderChestInventory extends BaseInventory {
             Level level = this.getHolder().getLevel();
             if (level != null) {
                 level.addLevelSoundEvent(this.getHolder().blockCenter(), LevelSoundEventPacket.SOUND_ENDERCHEST_CLOSED);
-                level.addChunkPacket((int) this.getHolder().getX() >> 4, (int) this.getHolder().getZ() >> 4, blockEventPacket);
+                level.addChunkPacket(chest.getChunkX(), chest.getChunkZ(), blockEventPacket);
             }
         }
         who.setViewingEnderChest(null);

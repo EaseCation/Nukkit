@@ -44,6 +44,23 @@ import static org.mockito.Mockito.when;
 class EntityChunkRebindTest {
 
     @Test
+    void playerAndEntityRebindImmediatelyBelowNegativeChunkBoundaries() throws Exception {
+        TestWorld world = createWorld();
+        Player player = createPlayer(world.level, 101L, 0, 64, -16);
+        Entity entity = createGenericEntity(world.level, 102L, 0, 64, -16);
+        FullChunk original = world.level.getChunkIfLoaded(0, -1);
+        assertSame(original, player.chunk);
+        assertSame(original, entity.chunk);
+
+        for (Entity moving : new Entity[]{player, entity}) {
+            assertTrue(moving.setPosition(new Vector3(-0.5, 64, -16.5)));
+            assertSame(world.level.getChunkIfLoaded(-1, -2), moving.chunk);
+            assertSame(moving, moving.chunk.getEntities().get(moving.getId()));
+            assertFalse(original.getEntities().containsKey(moving.getId()));
+        }
+    }
+
+    @Test
     void playerSameChunkSetPositionAfterForcedUnloadRebindsChunkAndRestoresCollision() throws Exception {
         int chunkX = 2;
         int chunkZ = -3;

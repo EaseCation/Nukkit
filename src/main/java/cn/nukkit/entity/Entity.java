@@ -2697,8 +2697,8 @@ public abstract class Entity extends Location implements Metadatable, EntityData
         if (this.level == null) {
             return;
         }
-        int chunkX = (int) this.x >> 4;
-        int chunkZ = (int) this.z >> 4;
+        int chunkX = this.getChunkX();
+        int chunkZ = this.getChunkZ();
         if (this.chunk == null
                 || this.chunk.getX() != chunkX
                 || this.chunk.getZ() != chunkZ

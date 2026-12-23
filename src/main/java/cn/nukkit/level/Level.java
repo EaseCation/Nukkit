@@ -1753,8 +1753,8 @@ public class Level implements ChunkManager, Metadatable {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         if (!this.loaders.isEmpty()) {
             for (ChunkLoader loader : this.loaders.values()) {
-                int chunkX = (int) loader.getX() >> 4;
-                int chunkZ = (int) loader.getZ() >> 4;
+                int chunkX = Mth.floor(loader.getX()) >> 4;
+                int chunkZ = Mth.floor(loader.getZ()) >> 4;
 
                 long index = Level.chunkHash(chunkX, chunkZ);
                 int existingLoaders = Math.max(0, this.chunkTickList.getOrDefault(index, 0));
@@ -1927,7 +1927,7 @@ public class Level implements ChunkManager, Metadatable {
         for (BlockFace face : Plane.HORIZONTAL) {
             Vector3 pos = v.getSideVec(face);
 
-            if (this.isChunkLoaded((int) pos.x >> 4, (int) pos.z >> 4)) {
+            if (this.isChunkLoaded(pos.getChunkX(), pos.getChunkZ())) {
                 Block block1 = this.getBlock(pos);
 
                 if (BlockRedstoneDiode.isDiode(block1)) {
@@ -2355,15 +2355,17 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public int getFullLight(Vector3 pos) {
-        FullChunk chunk = this.getChunk((int) pos.x >> 4, (int) pos.z >> 4, false);
+        int x = pos.getFloorX();
+        int y = pos.getFloorY();
+        int z = pos.getFloorZ();
+        FullChunk chunk = this.getChunk(x >> 4, z >> 4, false);
         int level = 0;
         if (chunk != null) {
-            level = chunk.getBlockSkyLight((int) pos.x & 0x0f, (int) pos.y, (int) pos.z & 0x0f);
+            level = chunk.getBlockSkyLight(x & 0x0f, y, z & 0x0f);
             level -= this.skyLightSubtracted;
 
             if (level < 15) {
-                level = Math.max(chunk.getBlockLight((int) pos.x & 0x0f, (int) pos.y, (int) pos.z & 0x0f),
-                        level);
+                level = Math.max(chunk.getBlockLight(x & 0x0f, y, z & 0x0f), level);
             }
         }
 

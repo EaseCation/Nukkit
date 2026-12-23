@@ -42,6 +42,7 @@ public class ItemBucket extends Item {
             POWDER_SNOW_BUCKET,
             AXOLOTL_BUCKET,
             TADPOLE_BUCKET,
+            SULFUR_CUBE_BUCKET,
     };
 
     public ItemBucket() {
