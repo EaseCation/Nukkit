@@ -5,7 +5,8 @@ import cn.nukkit.event.HandlerList;
 import cn.nukkit.math.Vector3;
 
 /**
- * 服务端拒绝玩家移动并将其退回原位后触发，只供观测，不能改变结果。
+ * 服务端判定退回玩家移动时触发，只供观测，不能改变结果。
+ * 触发时纠正包未必已经发出，玩家当前坐标也可能仍是被拒位置，应以 {@link #getFrom()} 和 {@link #getTo()} 为准。
  */
 public class PlayerMovementRejectedEvent extends PlayerEvent {
 

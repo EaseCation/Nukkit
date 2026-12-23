@@ -2500,7 +2500,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         this.clearPendingMovement();
         if (rejectReason != null) {
-            // 状态已全部恢复后再通知，监听方不会看到中间位置。
+            // 旧输入模式下玩家当前坐标可能仍是被拒位置，监听方应使用事件自带的起止位置。
             this.server.getPluginManager().callEvent(new PlayerMovementRejectedEvent(this, from, newPos, rejectReason));
         }
         return revert ? MovementCommitResult.REJECTED
