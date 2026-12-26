@@ -11,9 +11,13 @@ import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.loot.Lootable;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Mth;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Created by CreeperFace on 8.5.2017.
@@ -97,27 +101,33 @@ public class BlockEntityHopper extends BlockEntityAbstractContainer {
 
         this.transferCooldown--;
 
-        if (this.level.isBlockPowered(getBlock())) {
+        if (this.isOnTransferCooldown()) {
             return true;
         }
 
-        if (!this.isOnTransferCooldown()) {
-            if ((this.level.getBlock(this).getDamage() & BlockHopper.TOGGLE_BIT) == BlockHopper.TOGGLE_BIT) { //is hopper disabled?
-                return false;
-            }
+        int fx = this.getFloorX();
+        int fy = this.getFloorY();
+        int fz = this.getFloorZ();
 
-            boolean changed = pushItems();
+        if (this.level.isBlockPowered(fx, fy, fz)) {
+            return true;
+        }
 
-            if (pullItems()) {
-                changed = true;
-            } else {
-                changed |= pickupItems();
-            }
+        if (((this.level.getFullBlock(0, fx, fy, fz) & Block.BLOCK_META_MASK) & BlockHopper.TOGGLE_BIT) == BlockHopper.TOGGLE_BIT) { //is hopper disabled?
+            return false;
+        }
 
-            if (changed) {
-                this.setTransferCooldown(8);
-                setDirty();
-            }
+        boolean changed = pushItems();
+
+        if (pullItems()) {
+            changed = true;
+        } else {
+            changed |= pickupItems();
+        }
+
+        if (changed) {
+            this.setTransferCooldown(8);
+            setDirty();
         }
 
         return true;
@@ -128,7 +138,15 @@ public class BlockEntityHopper extends BlockEntityAbstractContainer {
             return false;
         }
 
-        Block block = this.level.getBlock(this.upVec());
+        int fx = this.getFloorX();
+        int fy = this.getFloorY() + 1;
+        int fz = this.getFloorZ();
+        Block upProto = Block.fromFullIdUnsafe(this.level.getFullBlock(0, fx, fy, fz));
+        if (upProto.getId() != Block.COMPOSTER && upProto.getBlockEntityType() == 0) {
+            return false;
+        }
+
+        Block block = this.level.getBlock(fx, fy, fz);
 
         if (block.is(Block.COMPOSTER)) {
             if (block.getDamage() <= 0x7) {
@@ -274,14 +292,39 @@ public class BlockEntityHopper extends BlockEntityAbstractContainer {
             return false;
         }
 
+        int minX = Mth.floor(this.pickupArea.getMinX() - 2) >> 4;
+        int maxX = Mth.floor(this.pickupArea.getMaxX() + 2) >> 4;
+        int minZ = Mth.floor(this.pickupArea.getMinZ() - 2) >> 4;
+        int maxZ = Mth.floor(this.pickupArea.getMaxZ() + 2) >> 4;
+        List<EntityItem> candidates = null;
+
+        for (int cx = minX; cx <= maxX; cx++) {
+            for (int cz = minZ; cz <= maxZ; cz++) {
+                for (Entity entity : this.level.getChunkEntities(cx, cz, false).values()) {
+                    if (!(entity instanceof EntityItem itemEntity) || entity.isClosed()) {
+                        continue;
+                    }
+                    if (entity.boundingBox.intersectsWith(this.pickupArea)) {
+                        if (candidates == null) {
+                            candidates = new ArrayList<>();
+                        }
+                        candidates.add(itemEntity);
+                    }
+                }
+            }
+        }
+
+        if (candidates == null) {
+            return false;
+        }
+
         boolean pickedUpItem = false;
 
-        for (Entity entity : this.level.getCollidingEntities(this.pickupArea)) {
-            if (entity.isClosed() || !(entity instanceof EntityItem)) {
+        for (EntityItem itemEntity : candidates) {
+            if (itemEntity.isClosed()) {
                 continue;
             }
 
-            EntityItem itemEntity = (EntityItem) entity;
             Item item = itemEntity.getItem();
 
             if (item.isNull()) {
@@ -304,7 +347,7 @@ public class BlockEntityHopper extends BlockEntityAbstractContainer {
             Item[] items = this.inventory.addItem(item);
 
             if (items.length == 0) {
-                entity.close();
+                itemEntity.close();
                 pickedUpItem = true;
                 continue;
             }

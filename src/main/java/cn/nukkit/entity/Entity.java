@@ -762,26 +762,41 @@ public abstract class Entity extends Location implements Metadatable, EntityData
     }
 
     public void recalculateBoundingBox(boolean send) {
-        float height = this.getHeight() * this.scale;
-        double radius = (this.getWidth() * this.scale) / 2d;
+        float rawHeight = this.getHeight();
+        float rawWidth = this.getWidth();
+        float height = rawHeight * this.scale;
+        double radius = (rawWidth * this.scale) / 2d;
         this.boundingBox.setBounds(x - radius, y, z - radius, x + radius, y + height, z + radius);
 
-        EntityMetadata metadata = new EntityMetadata();
+        // 仅在确实需要向客户端发送时才分配临时 EntityMetadata 容器。
+        EntityMetadata metadata = send ? new EntityMetadata() : null;
 
-        if (this.getHeight() > 0) {
-            FloatEntityData bbH = new FloatEntityData(DATA_BOUNDING_BOX_HEIGHT, this.getHeight());
-            this.dataProperties.put(bbH);
-            metadata.put(bbH);
+        if (rawHeight > 0) {
+            FloatEntityData bbH = updateDimensionProperty(DATA_BOUNDING_BOX_HEIGHT, rawHeight);
+            if (metadata != null) {
+                metadata.put(bbH);
+            }
         }
-        if (this.getWidth() > 0) {
-            FloatEntityData bbW = new FloatEntityData(DATA_BOUNDING_BOX_WIDTH, this.getWidth());
-            this.dataProperties.put(bbW);
-            metadata.put(bbW);
+        if (rawWidth > 0) {
+            FloatEntityData bbW = updateDimensionProperty(DATA_BOUNDING_BOX_WIDTH, rawWidth);
+            if (metadata != null) {
+                metadata.put(bbW);
+            }
         }
 
-        if (send && !metadata.isEmpty()) {
+        if (metadata != null && !metadata.isEmpty()) {
             sendData(this.hasSpawned.values().toArray(new Player[0]), metadata);
         }
+    }
+
+    private FloatEntityData updateDimensionProperty(int propertyId, float value) {
+        EntityData<?> existing = this.dataProperties.get(propertyId);
+        if (existing instanceof FloatEntityData floatData && Float.compare(floatData.data, value) == 0) {
+            return floatData;
+        }
+        FloatEntityData updated = new FloatEntityData(propertyId, value);
+        this.dataProperties.put(updated);
+        return updated;
     }
 
     public static Entity createEntity(String name, Position pos) {

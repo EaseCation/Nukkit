@@ -118,15 +118,18 @@ public class Binary {
 
     public static byte[] writeMetadata(EntityMetadata metadata) {
         BinaryStream stream = new BinaryStream();
-        Int2ObjectMap<EntityData> map = metadata.getMap();
-        map.remove(Entity.DATA_NUKKIT_FLAGS);
-        stream.putUnsignedVarInt(map.size());
+        Int2ObjectMap<EntityData> map = metadata.getMapUnsafe();
+        int count = map.containsKey(Entity.DATA_NUKKIT_FLAGS) ? map.size() - 1 : map.size();
+        stream.putUnsignedVarInt(count);
 
         int buoyancyDataId = -1;
         StringEntityData buoyancyData = null;
 
         for (Int2ObjectMap.Entry<EntityData> entry : map.int2ObjectEntrySet()) {
             int id = entry.getIntKey();
+            if (id == Entity.DATA_NUKKIT_FLAGS) {
+                continue;
+            }
             EntityData d = entry.getValue();
 
             int mark = stream.getCount();
@@ -199,15 +202,18 @@ public class Binary {
     }
 
     public static void writeMetadata(EntityMetadata metadata, BinaryStream stream) {
-        Int2ObjectMap<EntityData> map = metadata.getMap();
-        map.remove(Entity.DATA_NUKKIT_FLAGS);
-        stream.putUnsignedVarInt(map.size());
+        Int2ObjectMap<EntityData> map = metadata.getMapUnsafe();
+        int count = map.containsKey(Entity.DATA_NUKKIT_FLAGS) ? map.size() - 1 : map.size();
+        stream.putUnsignedVarInt(count);
 
         int buoyancyDataId = -1;
         StringEntityData buoyancyData = null;
 
         for (Int2ObjectMap.Entry<EntityData> entry : map.int2ObjectEntrySet()) {
             int id = entry.getIntKey();
+            if (id == Entity.DATA_NUKKIT_FLAGS) {
+                continue;
+            }
             EntityData d = entry.getValue();
 
             int mark = stream.getCount();

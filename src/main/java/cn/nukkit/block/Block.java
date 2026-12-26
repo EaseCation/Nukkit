@@ -332,6 +332,16 @@ public abstract class Block extends Position implements Metadatable, Cloneable, 
     }
 
     /**
+     * 根据 fullId 获取只读方块原型实例（零拷贝，不可修改坐标或状态）。
+     *
+     * @param fullId block full ID
+     * @return readonly block prototype
+     */
+    public static Block fromFullIdUnsafe(int fullId) {
+        return getUnsafe(fullId >> BLOCK_META_BITS, fullId & BLOCK_META_MASK);
+    }
+
+    /**
      * @param id block item ID
      * @return block ID
      */

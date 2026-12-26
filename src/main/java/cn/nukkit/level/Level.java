@@ -5085,17 +5085,21 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     public void doChunkGarbageCollection() {
-        // remove all invaild block entities.
-        List<BlockEntity> toClose = new ObjectArrayList<>();
+        // 惰性收集待关闭的无效方块实体，避免常态零分配开销
+        List<BlockEntity> toClose = null;
         for (BlockEntity anBlockEntity : blockEntities.values()) {
-            if (anBlockEntity == null)
+            if (anBlockEntity == null || anBlockEntity.isBlockEntityValid()) {
                 continue;
-            if (anBlockEntity.isBlockEntityValid())
-                continue;
+            }
+            if (toClose == null) {
+                toClose = new ObjectArrayList<>();
+            }
             toClose.add(anBlockEntity);
         }
-        for (BlockEntity be : toClose) {
-            be.close();
+        if (toClose != null) {
+            for (BlockEntity be : toClose) {
+                be.close();
+            }
         }
 
         for (long index : this.chunks.keySet()) {
@@ -5108,8 +5112,17 @@ public class Level implements ChunkManager, Metadatable {
             }
         }
 
-        for (FullChunk chunk : new ObjectArrayList<>(this.provider.getLoadedChunks().values())) {
+        List<FullChunk> toUnload = null;
+        for (FullChunk chunk : this.provider.getLoadedChunks().values()) {
             if (!this.chunks.containsKey(Level.chunkHash(chunk.getX(), chunk.getZ()))) {
+                if (toUnload == null) {
+                    toUnload = new ObjectArrayList<>();
+                }
+                toUnload.add(chunk);
+            }
+        }
+        if (toUnload != null) {
+            for (FullChunk chunk : toUnload) {
                 this.provider.unloadChunk(chunk.getX(), chunk.getZ(), false);
             }
         }
@@ -5130,7 +5143,9 @@ public class Level implements ChunkManager, Metadatable {
             int maxUnload = server.getTickLevelChunkUnloadLimit();
             int expiration = server.getTick() - server.getChunkKeepAliveTicks();
 
-            for (long index : new ObjectArrayList<>(this.unloadQueue.keySet())) {
+            LongList keys = new LongArrayList(this.unloadQueue.keySet());
+            for (int i = 0; i < keys.size(); i++) {
+                long index = keys.getLong(i);
                 if (!force && this.unloadQueue.get(index) > expiration) {
                     continue;
                 }
@@ -5465,76 +5480,67 @@ public class Level implements ChunkManager, Metadatable {
         return this.getHighestBlockAt(x, z) < y;
     }
 
-    public int getStrongPower(Vector3 pos, BlockFace direction) {
-        return this.getBlock(pos).getStrongPower(direction);
+    public int getStrongPower(int x, int y, int z, BlockFace direction) {
+        Block proto = Block.fromFullIdUnsafe(this.getFullBlock(0, x, y, z));
+        if (!proto.isPowerSource()) {
+            return 0;
+        }
+        return this.getBlock(x, y, z).getStrongPower(direction);
     }
 
-    public int getStrongPower(Vector3 pos) {
+    public int getStrongPower(Vector3 pos, BlockFace direction) {
+        if (pos instanceof Block block) {
+            return block.isPowerSource() ? block.getStrongPower(direction) : 0;
+        }
+        return this.getStrongPower(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ(), direction);
+    }
+
+    public int getStrongPower(int x, int y, int z) {
         int i = 0;
 
         for (BlockFace face : BlockFace.getValues()) {
-            i = Math.max(i, this.getStrongPower(pos.getSideVec(face), face));
+            i = Math.max(i, this.getStrongPower(x + face.getXOffset(), y + face.getYOffset(), z + face.getZOffset(), face));
 
             if (i >= 15) {
-                return i;
+                return 15;
             }
         }
 
         return i;
-//        i = Math.max(i, this.getStrongPower(pos.down(), BlockFace.DOWN));
-//
-//        if (i >= 15) {
-//            return i;
-//        } else {
-//            i = Math.max(i, this.getStrongPower(pos.up(), BlockFace.UP));
-//
-//            if (i >= 15) {
-//                return i;
-//            } else {
-//                i = Math.max(i, this.getStrongPower(pos.north(), BlockFace.NORTH));
-//
-//                if (i >= 15) {
-//                    return i;
-//                } else {
-//                    i = Math.max(i, this.getStrongPower(pos.south(), BlockFace.SOUTH));
-//
-//                    if (i >= 15) {
-//                        return i;
-//                    } else {
-//                        i = Math.max(i, this.getStrongPower(pos.west(), BlockFace.WEST));
-//
-//                        if (i >= 15) {
-//                            return i;
-//                        } else {
-//                            i = Math.max(i, this.getStrongPower(pos.east(), BlockFace.EAST));
-//                            return i >= 15 ? i : i;
-//                        }
-//                    }
-//                }
-//            }
-//        }
+    }
+
+    public int getStrongPower(Vector3 pos) {
+        return this.getStrongPower(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
     }
 
     public boolean isSidePowered(Vector3 pos, BlockFace face) {
         return this.getRedstonePower(pos, face) > 0;
     }
 
-    public int getRedstonePower(Vector3 pos, BlockFace face) {
-        Block block;
-
-        if (pos instanceof Block) {
-            block = (Block) pos;
-//            pos = pos.add(0);
-        } else {
-            block = this.getBlock(pos);
+    public int getRedstonePower(int x, int y, int z, BlockFace face) {
+        Block proto = Block.fromFullIdUnsafe(this.getFullBlock(0, x, y, z));
+        if (proto.isNormalBlock()) {
+            return this.getStrongPower(x, y, z);
         }
-
-        return block.isNormalBlock() ? this.getStrongPower(pos) : block.getWeakPower(face);
+        if (!proto.isPowerSource()) {
+            return 0;
+        }
+        return this.getBlock(x, y, z).getWeakPower(face);
     }
 
-    public boolean isBlockPowered(Vector3 pos) {
+    public int getRedstonePower(Vector3 pos, BlockFace face) {
+        if (pos instanceof Block block) {
+            if (block.isNormalBlock()) {
+                return this.getStrongPower(block.getFloorX(), block.getFloorY(), block.getFloorZ());
+            }
+            return block.isPowerSource() ? block.getWeakPower(face) : 0;
+        }
+        return this.getRedstonePower(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ(), face);
+    }
+
+    public boolean isBlockPowered(int x, int y, int z) {
         for (BlockFace face : BlockFace.getValues()) {
-            if (this.getRedstonePower(pos.getSide(face), face) > 0) {
+            if (this.getRedstonePower(x + face.getXOffset(), y + face.getYOffset(), z + face.getZOffset(), face) > 0) {
                 return true;
             }
         }
@@ -5542,11 +5548,18 @@ public class Level implements ChunkManager, Metadatable {
         return false;
     }
 
+    public boolean isBlockPowered(Vector3 pos) {
+        return this.isBlockPowered(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ());
+    }
+
     public int isBlockIndirectlyGettingPowered(Vector3 pos) {
         int power = 0;
+        int x = pos.getFloorX();
+        int y = pos.getFloorY();
+        int z = pos.getFloorZ();
 
         for (BlockFace face : BlockFace.getValues()) {
-            int blockPower = this.getRedstonePower(pos.getSide(face), face);
+            int blockPower = this.getRedstonePower(x + face.getXOffset(), y + face.getYOffset(), z + face.getZOffset(), face);
 
             if (blockPower >= 15) {
                 return 15;

@@ -639,27 +639,65 @@ public class PluginManager {
         }
     }
 
-    private HandlerList getEventListeners(Class<? extends Event> type) throws IllegalAccessException {
-        try {
-            Method method = getRegistrationClass(type).getDeclaredMethod("getHandlers");
-            method.setAccessible(true);
-            return (HandlerList) method.invoke(null);
-        } catch (NullPointerException e) {
-            throw new IllegalArgumentException("getHandlers method in " + type.getName() + " was not static!");
-        } catch (Exception e) {
-            throw new IllegalAccessException(Utils.getExceptionMessage(e));
+    private static final ClassValue<HandlerList> HANDLER_LIST_CACHE = new ClassValue<>() {
+        @Override
+        protected HandlerList computeValue(Class<?> type) {
+            try {
+                Method method = resolveRegistrationClass(type).getDeclaredMethod("getHandlers");
+                method.setAccessible(true);
+                Object result = method.invoke(null);
+                if (result == null) {
+                    throw new HandlerLookupFailure(new IllegalArgumentException(
+                            "getHandlers method in " + type.getName() + " returned null!"));
+                }
+                if (!(result instanceof HandlerList handlers)) {
+                    throw new HandlerLookupFailure(new IllegalAccessException(
+                            "getHandlers method in " + type.getName() + " did not return a HandlerList!"));
+                }
+                return handlers;
+            } catch (NullPointerException e) {
+                throw new HandlerLookupFailure(new IllegalArgumentException(
+                        "getHandlers method in " + type.getName() + " was not static!"));
+            } catch (IllegalAccessException e) {
+                throw new HandlerLookupFailure(e);
+            } catch (Exception e) {
+                throw new HandlerLookupFailure(new IllegalAccessException(Utils.getExceptionMessage(e)));
+            }
+        }
+    };
+
+    private static final class HandlerLookupFailure extends RuntimeException {
+        private final Exception cause;
+
+        private HandlerLookupFailure(Exception cause) {
+            super(cause.getMessage(), cause, false, false);
+            this.cause = cause;
         }
     }
 
-    private Class<? extends Event> getRegistrationClass(Class<? extends Event> clazz) throws IllegalAccessException {
+    private HandlerList getEventListeners(Class<? extends Event> type) throws IllegalAccessException {
+        try {
+            return HANDLER_LIST_CACHE.get(type);
+        } catch (HandlerLookupFailure failure) {
+            if (failure.cause instanceof IllegalArgumentException illegalArgument) {
+                throw illegalArgument;
+            }
+            if (failure.cause instanceof IllegalAccessException illegalAccess) {
+                throw illegalAccess;
+            }
+            throw new IllegalAccessException(Utils.getExceptionMessage(failure.cause));
+        }
+    }
+
+    private static Class<? extends Event> resolveRegistrationClass(Class<?> clazz) throws IllegalAccessException {
         try {
             clazz.getDeclaredMethod("getHandlers");
-            return clazz;
+            return clazz.asSubclass(Event.class);
         } catch (NoSuchMethodException e) {
             if (clazz.getSuperclass() != null
                     && !clazz.getSuperclass().equals(Event.class)
                     && Event.class.isAssignableFrom(clazz.getSuperclass())) {
-                return getRegistrationClass(clazz.getSuperclass().asSubclass(Event.class));
+                return resolveRegistrationClass(clazz.getSuperclass());
             } else {
                 throw new IllegalAccessException("Unable to find handler list for event " + clazz.getName() + ". Static getHandlers method required!");
             }
