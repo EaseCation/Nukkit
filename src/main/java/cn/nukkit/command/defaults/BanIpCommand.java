@@ -78,7 +78,7 @@ public class BanIpCommand extends VanillaCommand {
                 String path = sender.getServer().getDataPath() + "players/";
                 File file = new File(path + name + ".dat");
                 CompoundTag nbt = null;
-                if (file.exists()) {
+                if (sender.getServer().shouldSavePlayerData() && file.exists()) {
                     try {
                         nbt = NBTIO.readCompressed(Files.newInputStream(file.toPath()));
                     } catch (IOException e) {

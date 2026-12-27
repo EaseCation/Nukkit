@@ -3408,6 +3408,24 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return (targetDot - eyeDot) >= -maxDiff;
     }
 
+    /**
+     * 混合实例可按当前会话选择是否持久化，不能覆盖整服禁用。
+     */
+    public interface LocalDataPolicy {
+        boolean allowsLocalPlayerData();
+    }
+
+    protected final boolean shouldPersistPlayerData() {
+        return server.shouldSavePlayerData() && (!(this instanceof LocalDataPolicy policy) || policy.allowsLocalPlayerData());
+    }
+
+    protected final CompoundTag resolveLoginPlayerData() {
+        if (offlinePlayerData != null) {
+            return offlinePlayerData;
+        }
+        return shouldPersistPlayerData() ? server.getOfflinePlayerData(username) : server.createDefaultPlayerData(username);
+    }
+
     public void setOfflinePlayerData(CompoundTag nbt) {
         offlinePlayerData = nbt;
     }
@@ -3442,7 +3460,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        CompoundTag nbt = offlinePlayerData != null ? offlinePlayerData : this.server.getOfflinePlayerData(this.username);
+        CompoundTag nbt = resolveLoginPlayerData();
         if (nbt == null) {
             this.close("", "disconnectionScreen.worldCorruption");
 
@@ -3515,7 +3533,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         nbt.putLong("UUIDLeast", uuid.getLeastSignificantBits());
         nbt.putLong("UUIDMost", uuid.getMostSignificantBits());
 
-        if (this.server.getAutoSave()) {
+        if (this.server.getAutoSave() && shouldPersistPlayerData()) {
             this.server.saveOfflinePlayerData(this.username, nbt, true);
         }
 
@@ -5703,6 +5721,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             throw new IllegalStateException("Tried to save closed player");
         }
 
+        if (!shouldPersistPlayerData()) {
+            return;
+        }
         super.saveNBT();
 
         if (this.level != null) {

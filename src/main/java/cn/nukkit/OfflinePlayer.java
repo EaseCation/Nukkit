@@ -36,7 +36,7 @@ public class OfflinePlayer implements IPlayer {
         this.server = server;
         this.name = name;
 
-        if (new File(this.server.getDataPath() + "players/" + name.toLowerCase() + ".dat").exists()) {
+        if (server.shouldSavePlayerData() && new File(this.server.getDataPath() + "players/" + name.toLowerCase() + ".dat").exists()) {
             this.namedTag = this.server.getOfflinePlayerData(this.name);
         } else {
             this.namedTag = null;
