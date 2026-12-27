@@ -273,10 +273,6 @@ public class Server {
             new File(dataPath + "worlds/").mkdirs();
         }
 
-        if (!new File(dataPath + "players/").exists()) {
-            new File(dataPath + "players/").mkdirs();
-        }
-
         if (!new File(pluginPath).exists()) {
             new File(pluginPath).mkdirs();
         }
@@ -393,6 +389,11 @@ public class Server {
                 .backupLevelData(getConfig("level-settings.backup-level-data", true))
                 .rawPlayerListName(getConfig("debug.raw-player-list-name", false))
                 .build();
+
+        if (shouldSavePlayerData()) {
+            new File(this.dataPath, "players").mkdirs();
+        }
+        log.info("Local player data persistence: {}", shouldSavePlayerData());
 
         this.forceLanguage = this.getConfig("settings.force-language", false);
         this.baseLang = new BaseLang(this.getConfig("settings.language", BaseLang.FALLBACK_LANGUAGE));
@@ -1731,11 +1732,14 @@ public class Server {
     }
 
     public CompoundTag getOfflinePlayerData(String name) {
+        if (!shouldSavePlayerData()) {
+            return createDefaultPlayerData(name);
+        }
         name = name.toLowerCase();
         String path = this.getDataPath() + "players/";
         Path filePath = Paths.get(path, name + ".dat");
 
-        if (this.shouldSavePlayerData() && Files.exists(filePath)) {
+        if (Files.exists(filePath)) {
             try {
                 return NBTIO.readCompressed(Files.newInputStream(filePath));
             } catch (Exception e) {
@@ -1750,6 +1754,12 @@ public class Server {
             log.warn(this.getLanguage().translate("nukkit.data.playerNotFound", name));
         }
 
+        CompoundTag nbt = createDefaultPlayerData(name);
+        this.saveOfflinePlayerData(name, nbt);
+        return nbt;
+    }
+
+    CompoundTag createDefaultPlayerData(String name) {
         Position spawn = this.getDefaultLevel().getSafeSpawn();
         long time = System.currentTimeMillis() / 1000;
         CompoundTag nbt = Entity.getDefaultNBT(spawn)
@@ -1765,7 +1775,6 @@ public class Server {
                 .putBoolean("Invulnerable", false)
                 .putString("NameTag", name);
 
-        this.saveOfflinePlayerData(name, nbt);
         return nbt;
     }
 
