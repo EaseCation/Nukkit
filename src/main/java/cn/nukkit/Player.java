@@ -2215,7 +2215,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 //        }
     }
 
+    // 默认允许拾取。实现方按当前会话决定，关闭时也跳过附近实体唤醒扫描。
+    public interface PickupPolicy {
+        boolean allowsEntityPickup();
+    }
+
+    public final boolean isEntityPickupEnabled() {
+        return !(this instanceof PickupPolicy policy) || policy.allowsEntityPickup();
+    }
+
     protected void checkNearEntities() {
+        if (!isEntityPickupEnabled()) return;
         for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(1, 0.5, 1), this)) {
             entity.scheduleUpdate();
 
@@ -7727,6 +7737,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public boolean pickupEntity(Entity entity, boolean near) {
+        if (!isEntityPickupEnabled()) return false;
         if (!this.spawned || !this.isAlive() || !this.isOnline() || this.isSpectator() || entity.isClosed()) {
             return false;
         }
