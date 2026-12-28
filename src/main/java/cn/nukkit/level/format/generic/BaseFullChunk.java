@@ -158,7 +158,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     }
 
     public ChunkCachedData getCachedData() {
-        return cachedData;
+        ChunkCachedData data = cachedData;
+        return data != null && data.getNetworkRevision() == networkRevision ? data : null;
     }
 
     /**
@@ -167,10 +168,10 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     @Nullable
     public ChunkCachedData getCachedData(@Nullable ChunkView view) {
         if (view == null) {
-            return cachedData;
+            return getCachedData();
         }
         ChunkViewCache views = viewCachedData;
-        return views == null ? null : views.get(view);
+        return views == null || views.revision != networkRevision ? null : views.get(view);
     }
 
     /**
@@ -195,10 +196,19 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     }
 
     public ChunkViewCache.Result cacheView(ChunkView view, ChunkCachedData data) {
-        if (viewCachedData == null) {
-            viewCachedData = new ChunkViewCache();
+        return cacheView(view, data, networkRevision);
+    }
+
+    public ChunkViewCache.Result cacheView(ChunkView view, ChunkCachedData data, long revision) {
+        if (revision != networkRevision) {
+            return ChunkViewCache.Result.BYPASSED;
         }
-        return viewCachedData.put(view, data);
+        ChunkViewCache views = viewCachedData;
+        if (views == null || views.revision != revision) {
+            views = new ChunkViewCache(revision);
+            viewCachedData = views;
+        }
+        return views.put(view, data);
     }
 
     public void clearDerivedChunkData() {

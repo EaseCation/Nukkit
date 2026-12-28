@@ -66,21 +66,6 @@ final class ChunkSendQueue {
         return waiter != null && waiter.player == player && waiter.current();
     }
 
-    void cancelSubChunks(long index, Player player) {
-        Column column = columns.get(index);
-        if (column == null || column.sub.isEmpty()) {
-            return;
-        }
-        int id = player.getLoaderId();
-        Waiter waiter = column.sub.get(id);
-        if (waiter != null && waiter.player == player) {
-            column.sub.remove(id);
-            if (column.sub.isEmpty() && column.full.isEmpty()) {
-                column.discard = true;
-            }
-        }
-    }
-
     enum Retry {
         REVISION,
         FAILURE
@@ -145,6 +130,19 @@ final class ChunkSendQueue {
 
         Int2ObjectMap<Waiter> full = Int2ObjectMaps.emptyMap();
         Int2ObjectMap<Waiter> sub = Int2ObjectMaps.emptyMap();
+
+        // 空列也可能是静态预热。只有纯子区块请求需要向接入层核对是否仍有需求。
+        boolean hasDemand() {
+            if (!full.isEmpty() || sub.isEmpty()) {
+                return true;
+            }
+            for (Waiter waiter : sub.values()) {
+                if (waiter.current() && waiter.player.hasPendingSubChunkRequest(index)) {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         boolean hasRefresh() {
             for (Waiter waiter : full.values()) {

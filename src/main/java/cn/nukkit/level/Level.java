@@ -4048,17 +4048,6 @@ public class Level implements ChunkManager, Metadatable {
         for (Player p : getPlayers().values()) p.dataPacket(pk);
     }
 
-    /**
-     * 主线程撤销该玩家在此列的子区块请求。视图可能已重新选择，旧等待者仍在原队列。
-     * 同列的整列请求与其他玩家的等待者不受影响。
-     */
-    public void cancelSubChunkRequest(long index, Player player) {
-        chunkSendQueue.cancelSubChunks(index, player);
-        for (ChunkSendQueue queue : viewChunkSendQueues.values()) {
-            queue.cancelSubChunks(index, player);
-        }
-    }
-
     public boolean requestSubChunks(int x, int z, Player player) {
         return requestSubChunks(x, z, player, dimension.getId());
     }
@@ -4517,6 +4506,10 @@ public class Level implements ChunkManager, Metadatable {
         if (player.getLevel() != this || player.getLoaderId() <= 0) {
             return true;
         }
+        // 上一个等待者的发包事件也可能撤销本请求，改投和交付前都要重查。
+        if (subChunks && !player.hasPendingSubChunkRequest(index)) {
+            return true;
+        }
         if (subChunks && !ownsViewColumn(player, index)) {
             forEachCurrentChunkDimension(player, dimensions, dimension -> player.onSubChunkRequestFail(dimension, x, z));
             return true;
@@ -4553,6 +4546,10 @@ public class Level implements ChunkManager, Metadatable {
             long index = column.index;
             int x = getHashX(index);
             int z = getHashZ(index);
+            if ((view != null || viewMetrics != null) && !column.hasDemand()) {
+                queue.finish(index);
+                continue;
+            }
             if (column.discard) {
                 queue.finish(index);
                 settleColumn(view, column, null, null);
@@ -4663,7 +4660,7 @@ public class Level implements ChunkManager, Metadatable {
             if (view == null) {
                 chunk.setCachedData(cachedData);
             } else if (cachedData.getPacketCache() != null) {
-                ChunkViewCache.Result result = chunk.cacheView(view, cachedData);
+                ChunkViewCache.Result result = chunk.cacheView(view, cachedData, networkRevision);
                 if (result == ChunkViewCache.Result.REPLACED) {
                     viewMetrics.replacements++;
                 } else if (result == ChunkViewCache.Result.BYPASSED) {

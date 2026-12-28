@@ -11,7 +11,6 @@ import cn.nukkit.level.format.LevelProviderManager;
 import cn.nukkit.level.format.LevelProviderManager.LevelProviderHandle;
 import cn.nukkit.level.format.generic.BaseChunk;
 import cn.nukkit.level.format.generic.ChunkHeightMap;
-import cn.nukkit.level.format.generic.EmptyChunkSection;
 import cn.nukkit.level.util.PalettedSubChunkStorage;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.BinaryStream;
@@ -783,7 +782,7 @@ public class LevelDbChunk extends BaseChunk {
 
     @Override
     public boolean isSectionEmpty(int chunkY) {
-        return this.sections[Level.subChunkYtoIndex(chunkY)] instanceof EmptyChunkSection;
+        return getSection(chunkY).isEmpty();
     }
 
     @Override
@@ -793,16 +792,17 @@ public class LevelDbChunk extends BaseChunk {
 
     @Override
     public boolean setSection(int chunkY, ChunkSection section) {
+        // 不能接管另一列仍在使用的可变区段，变更通知与存盘标记都属于各自的列。
+        LevelDbSubChunk replacement;
         if (section.isEmpty()) {
-            int index = Level.subChunkYtoIndex(chunkY);
-            this.sections[index] = EmptyChunkSection.EMPTY[index];
+            replacement = new LevelDbSubChunk(this, chunkY);
+        } else if (section instanceof LevelDbSubChunk source) {
+            boolean ownedElsewhere = source.getParent() != null && source.getParent() != this;
+            replacement = ownedElsewhere || source.getY() != chunkY ? source.copyAt(chunkY) : source;
         } else {
-            if (section instanceof LevelDbSubChunk subChunk) {
-                subChunk.setParent(this);
-            }
-            this.sections[Level.subChunkYtoIndex(chunkY)] = section;
+            return false;
         }
-        setChanged();
+        setInternalSection(chunkY, replacement);
         return true;
     }
 

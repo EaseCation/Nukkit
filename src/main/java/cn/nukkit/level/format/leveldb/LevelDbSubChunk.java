@@ -667,6 +667,10 @@ public class LevelDbSubChunk implements ChunkSection {
 
     @Override
     public ChunkSection copy() {
+        return copyAt(this.y);
+    }
+
+    LevelDbSubChunk copyAt(int sectionY) {
         try {
             this.readLock.lock();
 
@@ -679,7 +683,7 @@ public class LevelDbSubChunk implements ChunkSection {
                 }
                 storages[i] = storage.copy();
             }
-            return new LevelDbSubChunk(null, this.y, storages);
+            return new LevelDbSubChunk(null, sectionY, storages);
         } finally {
             this.readLock.unlock();
         }

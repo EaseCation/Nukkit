@@ -9,6 +9,13 @@ import javax.annotation.Nullable;
  * 本次新结果仅用于投递。冷槽下次可被替换，不保留未入选的视图引用。
  */
 public final class ChunkViewCache {
+    // 跨房复用的原始编码可能来自另一列，按本地列版本判断有效性。
+    final long revision;
+
+    ChunkViewCache(long revision) {
+        this.revision = revision;
+    }
+
     public enum Result {
         STORED,
         REPLACED,

@@ -38,4 +38,47 @@ class LevelDbChunkRevisionTest {
         assertNull(chunk.getCachedData());
         assertNull(chunk.getCachedData(view));
     }
+
+    @Test
+    void sectionTransferDoesNotRedirectChangesOrShareStorage() {
+        LevelDbChunk source = new LevelDbChunk(null, 0, 0);
+        LevelDbChunk target = new LevelDbChunk(null, 1, 0);
+        source.setBlock(1, 1, 64, 2, BlockID.WATER, 1);
+        assertTrue(target.setSection(4, source.getSection(4)));
+        assertNotSame(source.getSection(4), target.getSection(4));
+        assertTrue(target.isSubChunksDirty());
+        assertTrue(target.getSection(4).isDirty());
+        long sourceRevision = source.getNetworkRevision();
+        long targetRevision = target.getNetworkRevision();
+        source.setChanged(false);
+        target.setChanged(false);
+        source.setBlockData(1, 1, 64, 2, 2);
+        assertTrue(source.hasChanged());
+        assertFalse(target.hasChanged());
+        assertNotEquals(sourceRevision, source.getNetworkRevision());
+        assertEquals(targetRevision, target.getNetworkRevision());
+        assertEquals(Block.getFullId(BlockID.WATER, 1), target.getFullBlock(1, 1, 64, 2));
+        assertTrue(target.setSection(4, new LevelDbSubChunk(4)));
+        assertTrue(target.isSectionEmpty(4));
+        target.setSection(5, source.getSection(4).copy());
+        assertEquals(5, target.getSection(5).getY());
+    }
+
+    @Test
+    void latePublicationCannotReviveAnOldRevision() {
+        LevelDbChunk chunk = new LevelDbChunk(null, 0, 0);
+        ChunkView view = section -> null;
+        long before = chunk.getNetworkRevision();
+        ChunkCachedData data = new ChunkCachedData(0, new byte[0], new byte[0][], new boolean[0], null, null, before);
+        chunk.invalidateNetworkCache();
+        chunk.setCachedData(data);
+        chunk.cacheView(view, data, before);
+        assertNull(chunk.getCachedData());
+        assertNull(chunk.getCachedData(view));
+        // 跨房间共享时数据携带来源房间版本，派生缓存必须按接收房间的版本判断。
+        chunk.cacheView(view, data, chunk.getNetworkRevision());
+        assertSame(data, chunk.getCachedData(view));
+        chunk.invalidateNetworkCache();
+        assertNull(chunk.getCachedData(view));
+    }
 }

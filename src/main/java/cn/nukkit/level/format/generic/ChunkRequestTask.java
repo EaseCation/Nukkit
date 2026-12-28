@@ -83,6 +83,7 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         this.view = view;
         chunkX = chunk.getX();
         chunkZ = chunk.getZ();
+        networkRevision = chunk.getNetworkRevision();
         heightRange = chunk.getHeightRange();
         blockEntities = chunk.getBlockEntities().values().toArray(new BlockEntity[0]);
         heightmap = chunk.getHeightmap().clone();
@@ -96,7 +97,6 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         } else {
             this.requestedVersions = level.getChunkTaskVersions(view, Level.chunkHash(chunkX, chunkZ));
         }
-        networkRevision = chunk.getNetworkRevision();
         ChunkCachedData cached = view != null && chunk instanceof BaseFullChunk base
                 ? level.originalForChunkView(base, Level.chunkHash(chunkX, chunkZ), networkRevision) : null;
         original = cached != null && cached.getBlobCache() != null && cached.getPacketCache() != null

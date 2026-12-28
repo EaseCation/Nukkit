@@ -1565,6 +1565,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         @Nullable MovementPacketSource source = this.captureMovementPacketSource(packet);
         @Nullable MotionPacketSource motion = this.captureMotionPacketSource(packet);
         @Nullable ViewRemovalSource removal = this.captureViewRemovalSource(packet);
+        int epoch = chunkStreamEpoch;
         @Nullable ChunkSendContext chunk = this.captureChunkSendContext(packet);
         @Nullable MetadataFlagsSource flags = this.captureMetadataFlagsSource(packet);
         DataPacketSendEvent ev = new DataPacketSendEvent(this, packet);
@@ -1572,6 +1573,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (ev.isCancelled() || motion != null && motion.references(ev.getFinalPacket()) && !motion.isCurrent(this)
                 || source != null && !source.isCurrent(this) && source.references(ev.getFinalPacket())
                 || removal != null && removal.references(ev.getFinalPacket()) && !removal.isCurrent(this)
+                || epoch != chunkStreamEpoch && isChunkScopedPacket(packet)
                 || chunk != null && chunk.references(ev.getFinalPacket()) && !chunk.isCurrent(this)
                 || flags != null && flags.references(ev.getFinalPacket(), this) && !flags.isCurrent(this)) {
             return false;
@@ -1587,7 +1589,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (!this.isMainThreadInputEnabled() || !this.server.isPrimaryThread() || this.level == null) {
             return null;
         }
-        return new ChunkSendContext(this.level, this.getDummyDimension(), this.isAcceptingInputPackets());
+        return new ChunkSendContext(this.level, this.getDummyDimension(), this.isAcceptingInputPackets(), chunkStreamEpoch);
     }
 
     @Nullable
@@ -1598,7 +1600,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return this.captureChunkSendContext();
     }
 
-    private static boolean isChunkScopedPacket(DataPacket packet) {
+    protected static boolean isChunkScopedPacket(DataPacket packet) {
         if (isChunkScopedPacketId(packet.pid())) return true;
         if (packet instanceof BatchPacket batch && batch.tracks != null) {
             for (BatchPacket.Track track : batch.tracks) {
@@ -1614,9 +1616,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || packetId == ProtocolInfo.BLOCK_ACTOR_DATA_PACKET;
     }
 
-    protected record ChunkSendContext(Level level, int dimension, boolean acceptingInput) {
+    protected record ChunkSendContext(Level level, int dimension, boolean acceptingInput, int epoch) {
         public boolean isCurrent(Player recipient) {
-            return recipient.isConnected() && !recipient.isClosed() && recipient.getLevel() == this.level
+            return recipient.getChunkStreamEpoch() == epoch && recipient.isConnected() && !recipient.isClosed() && recipient.getLevel() == this.level
                     && recipient.getDummyDimension() == this.dimension
                     && recipient.isAcceptingInputPackets() == this.acceptingInput;
         }
@@ -8314,6 +8316,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (refresh || returning) {
             onChunkViewRefresh(x, z, count);
         }
+    }
+
+    /**
+     * 接入层可在排队或异步编码期间取消子区块请求。默认保留已提交的请求。
+     */
+    public boolean hasPendingSubChunkRequest(long index) {
+        return true;
     }
 
     protected boolean hasSubChunkRequest() {
