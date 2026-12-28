@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArraySet;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
@@ -58,9 +59,31 @@ final class ChunkSendQueue {
         return column != null && column.started ? columns.remove(index) : null;
     }
 
-    boolean hasPlayer(long index, int loaderId) {
+    boolean hasPlayer(long index, Player player) {
         Column column = columns.get(index);
-        return column != null && column.full.containsKey(loaderId);
+        Waiter waiter = column == null ? null : column.full.get(player.getLoaderId());
+        return waiter != null && waiter.player() == player && waiter.current();
+    }
+
+    // 每轮最多重建一次。已作废的列必须按当前选择重新分派，不能重启旧任务。
+    boolean retry(Column column) {
+        if (column.retried || column.discard || !column.started || columns.get(column.index) != column) {
+            return false;
+        }
+        column.retried = true;
+        column.started = false;
+        waiting.addLast(column);
+        return true;
+    }
+
+    void recordChange(long index, int position) {
+        Column column = columns.get(index);
+        if (column != null && column.started && column.retried) {
+            if (column.changes == null) {
+                column.changes = new IntOpenHashSet();
+            }
+            column.changes.add(position);
+        }
     }
 
     void invalidate() {
@@ -73,6 +96,19 @@ final class ChunkSendQueue {
         final long index;
         private boolean started;
         boolean discard;
+        private boolean retried;
+        @Nullable
+        IntSet changes;
+
+        boolean hasRefresh() {
+            for (Waiter waiter : full.values()) {
+                if (waiter.refresh() && waiter.current()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         Int2ObjectMap<Waiter> full = Int2ObjectMaps.emptyMap();
         Int2ObjectMap<Waiter> sub = Int2ObjectMaps.emptyMap();
 
@@ -92,8 +128,8 @@ final class ChunkSendQueue {
             }
             int id = player.getLoaderId();
             Waiter waiter = waiters.get(id);
-            if (waiter == null) {
-                waiter = new Waiter(player, new IntArraySet(1), refresh);
+            if (waiter == null || waiter.player() != player || !waiter.current()) {
+                waiter = new Waiter(player, new IntArraySet(1), refresh, player.getChunkStreamEpoch());
                 waiters.put(id, waiter);
             }
             waiter.dimensions().add(dimension);
@@ -123,7 +159,11 @@ final class ChunkSendQueue {
         }
     }
 
-    record Waiter(Player player, IntSet dimensions, boolean refresh) {
+    record Waiter(Player player, IntSet dimensions, boolean refresh, int epoch) {
+        boolean current() {
+            return epoch == player.getChunkStreamEpoch();
+        }
+
         private void addVersion(Set<StaticVersion> versions) {
             StaticVersion version = player.getBlockVersion();
             if (version != null) {

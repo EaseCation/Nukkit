@@ -176,11 +176,9 @@ public class BlockStorage {
         int airCount = 0;
         for (int i = 0; i < SECTION_SIZE; i++) {
             int blockId = blockIds[i] & 0xff;
-            int fullId = Block.getFullId(blockId, blockData.get(i));
-            if (view != null) {
-                fullId = view.remap(fullId);
-            }
-            if (Block.getIdFromFullId(fullId) == Block.AIR) {
+            // 原始列保持 Anvil 既有缓存格式。视图只接受标准完整方块 ID。
+            int fullId = view == null ? getFullBlock(i) : view.remap(Block.getFullId(blockId, blockData.get(i)));
+            if ((view == null ? blockId : Block.getIdFromFullId(fullId)) == Block.AIR) {
                 ++airCount;
             }
             storage.set(i, fullId);

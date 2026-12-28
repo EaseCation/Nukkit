@@ -37,4 +37,40 @@ class ChunkSendQueueTest {
         assertFalse(queue.finish(1).discard);
         assertEquals(0, queue.size());
     }
+
+    @Test
+    void hotColumnRetriesOnceAndCollectsChangesOnlyDuringRetry() {
+        ChunkSendQueue queue = new ChunkSendQueue();
+        long key = Level.chunkHash(-1, 2);
+        ChunkSendQueue.Column column = queue.enqueue(key);
+        int change = Level.localBlockHash(1, -20, 4);
+        assertSame(column, queue.start());
+        queue.recordChange(key, change);
+        assertNull(column.changes);
+        assertTrue(queue.retry(column));
+        assertFalse(queue.retry(column));
+        assertEquals(1, queue.waitingCount());
+        assertSame(column, queue.start());
+        queue.recordChange(key, change);
+        queue.recordChange(key, change);
+        assertEquals(1, column.changes.size());
+        assertTrue(column.changes.contains(change));
+        assertFalse(queue.retry(column));
+        assertSame(column, queue.finish(key));
+        assertEquals(0, queue.size());
+    }
+
+    @Test
+    void invalidationWinsOverRetry() {
+        ChunkSendQueue queue = new ChunkSendQueue();
+        ChunkSendQueue.Column old = queue.enqueue(3);
+        queue.start();
+        queue.invalidate();
+        assertFalse(queue.retry(old));
+        assertSame(old, queue.finish(3));
+        ChunkSendQueue.Column next = queue.enqueue(3);
+        assertFalse(queue.retry(old));
+        assertSame(next, queue.start());
+        assertFalse(next.discard);
+    }
 }

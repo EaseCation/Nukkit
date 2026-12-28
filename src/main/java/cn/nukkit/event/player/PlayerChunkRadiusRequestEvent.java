@@ -21,10 +21,14 @@ public class PlayerChunkRadiusRequestEvent extends PlayerEvent implements Cancel
     }
 
     public PlayerChunkRadiusRequestEvent(Player player, int currentRadius, int requestedRadius) {
+        this(player, currentRadius, requestedRadius, requestedRadius);
+    }
+
+    public PlayerChunkRadiusRequestEvent(Player player, int currentRadius, int requestedRadius, int effectiveRadius) {
         this.player = player;
         this.currentRadius = currentRadius;
         this.requestedRadius = requestedRadius;
-        this.radius = requestedRadius;    // 默认使用请求的值
+        this.radius = effectiveRadius;
     }
 
     /**
