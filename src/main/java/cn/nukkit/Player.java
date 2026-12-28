@@ -5569,6 +5569,33 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.dataPacket(pk);
     }
 
+    private List<Player> findSkinViewers(@Nullable UUID departingId) {
+        if (this.server.isPrimaryThread()) {
+            // 仅在主线程只读扫描，查找期间不触发回调。无接收者或只有一人时无需复制整张在线表。
+            Player single = null;
+            for (Player viewer : this.server.getOnlinePlayersUnsafe().values()) {
+                if (viewer == this || !viewer.sentSkins.contains(departingId)) continue;
+                if (single != null) {
+                    return snapshotSkinViewers(departingId);
+                }
+                single = viewer;
+            }
+            return single == null ? List.of() : List.of(single);
+        }
+        return snapshotSkinViewers(departingId);
+    }
+
+    private List<Player> snapshotSkinViewers(@Nullable UUID departingId) {
+        // 多人时沿用原有快照的遍历顺序，先收齐接收者，再统一清理和发包。
+        List<Player> viewers = new ArrayList<>();
+        for (Player viewer : this.server.getOnlinePlayers().values()) {
+            if (viewer != this && viewer.sentSkins.contains(departingId)) {
+                viewers.add(viewer);
+            }
+        }
+        return viewers;
+    }
+
     @Override
     public void close() {
         this.close("");
@@ -5638,11 +5665,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             removeCurrentWindow();
             this.removeAllWindows(true);
 
-            List<Player> needRemovePlayerListFrom = this.getServer().getOnlinePlayers().values().stream()
-                    .filter(p -> p != this && p.sentSkins.contains(this.getUniqueId()))
-                    .collect(Collectors.toList());
-            needRemovePlayerListFrom.forEach(p -> p.sentSkins.remove(this.getUniqueId()));
-            this.getServer().removePlayerListData(this.getUniqueId(), needRemovePlayerListFrom);
+            UUID departingId = this.getUniqueId();
+            List<Player> skinViewers = findSkinViewers(departingId);
+            if (!skinViewers.isEmpty()) {
+                for (Player viewer : skinViewers) {
+                    viewer.sentSkins.remove(departingId);
+                }
+                this.getServer().removePlayerListData(departingId, skinViewers);
+            }
 
             for (long index : new LongArrayList(this.usedChunks.keySet())) {
                 int chunkX = Level.getHashX(index);
