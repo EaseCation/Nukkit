@@ -66,6 +66,21 @@ final class ChunkSendQueue {
         return waiter != null && waiter.player == player && waiter.current();
     }
 
+    void cancelSubChunks(long index, Player player) {
+        Column column = columns.get(index);
+        if (column == null || column.sub.isEmpty()) {
+            return;
+        }
+        int id = player.getLoaderId();
+        Waiter waiter = column.sub.get(id);
+        if (waiter != null && waiter.player == player) {
+            column.sub.remove(id);
+            if (column.sub.isEmpty() && column.full.isEmpty()) {
+                column.discard = true;
+            }
+        }
+    }
+
     enum Retry {
         REVISION,
         FAILURE

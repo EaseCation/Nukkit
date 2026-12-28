@@ -48,6 +48,35 @@ import static org.mockito.Mockito.when;
 class SubChunkRequestLivenessTest {
 
     @Test
+    void cancellingSubChunksKeepsOtherPlayersAndFullColumnRequests() {
+        ChunkSendQueue queue = new ChunkSendQueue();
+        Player first = mock(Player.class);
+        Player second = mock(Player.class);
+        when(first.getLoaderId()).thenReturn(1);
+        when(second.getLoaderId()).thenReturn(2);
+        long index = Level.chunkHash(2, 3);
+        ChunkSendQueue.Column column = queue.enqueue(index);
+        column.add(first, 0, true, false);
+        column.add(second, 0, true, false);
+        column.add(first, 0, false, true);
+        queue.start();
+
+        queue.cancelSubChunks(index, first);
+        assertFalse(column.sub.containsKey(1));
+        assertTrue(column.sub.containsKey(2));
+        queue.cancelSubChunks(index, second);
+        assertTrue(column.sub.isEmpty());
+        assertTrue(queue.hasPlayer(index, first));
+        assertFalse(queue.finish(index).discard);
+
+        queue.enqueue(index).add(first, 0, true, false);
+        queue.cancelSubChunks(index, first);
+        assertTrue(queue.start().discard);
+        queue.finish(index);
+        assertEquals(0, queue.size());
+    }
+
+    @Test
     void explicitMissingChunkFailureNeverEntersLevelQueueOrLock() throws Exception {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         LevelProvider provider = mock(LevelProvider.class);

@@ -378,7 +378,6 @@ public class LevelDbChunk extends BaseChunk {
     public Block getAndSetBlock(int layer, int x, int y, int z, Block block) {
         int index = Level.subChunkYtoIndex(y >> 4);
         try {
-            setChanged();
             return this.sections[index].getAndSetBlock(layer, x, y & 0xf, z, block);
         } catch (ChunkException e) {
             this.setInternalSection(index, getProviderHandle().getSubChunkFactory().create(index));
@@ -394,7 +393,6 @@ public class LevelDbChunk extends BaseChunk {
     public boolean setFullBlockId(int layer, int x, int y, int z, int fullId) {
         int index = Level.subChunkYtoIndex(y >> 4);
         try {
-            setChanged();
             return this.sections[index].setFullBlockId(layer, x, y & 0xf, z, fullId);
         } catch (ChunkException e) {
             this.setInternalSection(index, getProviderHandle().getSubChunkFactory().create(index));
@@ -410,7 +408,6 @@ public class LevelDbChunk extends BaseChunk {
     public boolean setBlock(int layer, int x, int y, int z, int blockId, int meta) {
         int index = Level.subChunkYtoIndex(y >> 4);
         try {
-            setChanged();
             return this.sections[index].setBlock(layer, x, y & 0xf, z, blockId, meta);
         } catch (ChunkException e) {
             this.setInternalSection(index, getProviderHandle().getSubChunkFactory().create(index));
@@ -427,7 +424,6 @@ public class LevelDbChunk extends BaseChunk {
         int index = Level.subChunkYtoIndex(y >> 4);
         try {
             this.sections[index].setBlockId(layer, x, y & 0xf, z, id);
-            setChanged();
         } catch (ChunkException e) {
             this.setInternalSection(index, getProviderHandle().getSubChunkFactory().create(index));
             this.sections[index].setBlockId(layer, x, y & 0xf, z, id);
@@ -448,7 +444,6 @@ public class LevelDbChunk extends BaseChunk {
         int index = Level.subChunkYtoIndex(y >> 4);
         try {
             this.sections[index].setBlockData(layer, x, y & 0xf, z, data);
-            setChanged();
         } catch (ChunkException e) {
             this.setInternalSection(index, getProviderHandle().getSubChunkFactory().create(index));
             this.sections[index].setBlockData(layer, x, y & 0xf, z, data);
@@ -598,14 +593,16 @@ public class LevelDbChunk extends BaseChunk {
     protected void onSubChunkBlockChanged(LevelDbSubChunk subChunk, int layer, int x, int y, int z, int previousId, int newId) {
         assert previousId != newId;
 
+        // 五个写入口共用区段写锁内的实际变更通知，同值写入不应失效本地或共享缓存。
         subChunksDirty = true;
+        setChanged();
 
         if (layer != 0) {
             return;
         }
 
-        int previousBlockId = previousId >> Block.BLOCK_META_BITS;
-        int newBlockId = newId >> Block.BLOCK_META_BITS;
+        int previousBlockId = Block.getIdFromFullId(previousId);
+        int newBlockId = Block.getIdFromFullId(newId);
         if (previousBlockId == newBlockId) {
             return;
         }
@@ -800,6 +797,9 @@ public class LevelDbChunk extends BaseChunk {
             int index = Level.subChunkYtoIndex(chunkY);
             this.sections[index] = EmptyChunkSection.EMPTY[index];
         } else {
+            if (section instanceof LevelDbSubChunk subChunk) {
+                subChunk.setParent(this);
+            }
             this.sections[Level.subChunkYtoIndex(chunkY)] = section;
         }
         setChanged();

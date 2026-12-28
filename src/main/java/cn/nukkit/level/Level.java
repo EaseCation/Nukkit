@@ -4048,6 +4048,17 @@ public class Level implements ChunkManager, Metadatable {
         for (Player p : getPlayers().values()) p.dataPacket(pk);
     }
 
+    /**
+     * 主线程撤销该玩家在此列的子区块请求。视图可能已重新选择，旧等待者仍在原队列。
+     * 同列的整列请求与其他玩家的等待者不受影响。
+     */
+    public void cancelSubChunkRequest(long index, Player player) {
+        chunkSendQueue.cancelSubChunks(index, player);
+        for (ChunkSendQueue queue : viewChunkSendQueues.values()) {
+            queue.cancelSubChunks(index, player);
+        }
+    }
+
     public boolean requestSubChunks(int x, int z, Player player) {
         return requestSubChunks(x, z, player, dimension.getId());
     }

@@ -217,7 +217,7 @@ public class LevelDbSubChunk implements ChunkSection {
 
             PalettedSubChunkStorage storage = this.storages[layer];
             int previous = storage.get(x, y, z);
-            int fullId = (id << Block.BLOCK_META_BITS) | (previous & Block.BLOCK_META_MASK);
+            int fullId = Block.getFullId(id, Block.getDamageFromFullId(previous));
 
             if (previous == fullId) {
                 return;
@@ -243,7 +243,7 @@ public class LevelDbSubChunk implements ChunkSection {
 
             PalettedSubChunkStorage storage = this.storages[layer];
             int previous = storage.get(x, y, z);
-            int fullId = (previous & Block.FULL_BLOCK_ID_MASK) | (data & Block.BLOCK_META_MASK);
+            int fullId = Block.getFullId(Block.getIdFromFullId(previous), data & Block.BLOCK_META_MASK);
 
             if (previous == fullId) {
                 return;
@@ -350,7 +350,7 @@ public class LevelDbSubChunk implements ChunkSection {
 
     @Override
     public boolean setBlock(int layer, int x, int y, int z, int blockId, int meta) {
-        return setFullBlockId(layer, x, y, z, (blockId << Block.BLOCK_META_BITS) | (meta & Block.BLOCK_META_MASK));
+        return setFullBlockId(layer, x, y, z, Block.getFullId(blockId, meta & Block.BLOCK_META_MASK));
     }
 
     @Override
