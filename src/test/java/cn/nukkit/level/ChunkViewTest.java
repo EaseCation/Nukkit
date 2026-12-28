@@ -1,6 +1,8 @@
 package cn.nukkit.level;
 
 import cn.nukkit.level.format.generic.ChunkCachedData;
+import cn.nukkit.level.format.generic.ChunkViewCache;
+import cn.nukkit.level.util.PalettedSubChunkStorage;
 import cn.nukkit.level.format.leveldb.LevelDbChunk;
 import org.junit.jupiter.api.Test;
 
@@ -44,7 +46,9 @@ class ChunkViewTest {
         assertSame(one, chunk.getCachedData(first));
         assertNull(chunk.getCachedData(second));
         chunk.setCachedData(second, two);
-        chunk.setCachedData(third, original);
+        assertEquals(ChunkViewCache.Result.BYPASSED, chunk.cacheView(third, original));
+        assertSame(two, chunk.getCachedData(second));
+        assertEquals(ChunkViewCache.Result.REPLACED, chunk.cacheView(third, original));
         assertNull(chunk.getCachedData(first));
         assertSame(two, chunk.getCachedData(second));
         assertSame(original, chunk.getCachedData());
@@ -52,6 +56,46 @@ class ChunkViewTest {
         assertNull(chunk.getCachedData());
         assertNull(chunk.getCachedData(second));
         assertNull(chunk.getCachedData(third));
+    }
+
+    @Test
+    void cloneDoesNotShareCacheOrEvictionState() {
+        LevelDbChunk chunk = new LevelDbChunk(null, 1, -2);
+        ChunkView view = new Mapping(1, 2);
+        ChunkCachedData original = data(chunk);
+        chunk.setCachedData(original);
+        chunk.setCachedData(view, original);
+        LevelDbChunk copy = (LevelDbChunk) chunk.clone();
+        assertSame(original, copy.getCachedData());
+        assertNull(copy.getCachedData(view));
+        copy.setCachedData(view, data(copy));
+        copy.clearCachedData(view);
+        assertSame(original, chunk.getCachedData(view));
+    }
+
+    @Test
+    void cyclicAccessRetainsTwoActiveViews() {
+        LevelDbChunk chunk = new LevelDbChunk(null, 1, -2);
+        ChunkView[] views = {new Mapping(1, 2), new Mapping(1, 3), new Mapping(1, 4)};
+        int hits = 0;
+        for (int i = 0; i < 300; i++) {
+            ChunkView view = views[i % views.length];
+            if (chunk.getCachedData(view) != null) {
+                hits++;
+            } else {
+                chunk.setCachedData(view, data(chunk));
+            }
+        }
+        assertEquals(198, hits);
+    }
+
+    @Test
+    void unchangedPaletteCanSkipEncoding() {
+        PalettedSubChunkStorage storage = PalettedSubChunkStorage.ofBlock(0);
+        BlockView view = new Mapping(7, 9);
+        assertTrue(storage.isUnchangedBy(view));
+        storage.set(2, 7);
+        assertFalse(storage.isUnchangedBy(view));
     }
 
     private static ChunkCachedData data(LevelDbChunk chunk) {

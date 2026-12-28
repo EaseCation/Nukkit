@@ -15,6 +15,13 @@ import java.util.function.IntFunction;
 public interface ChunkSection {
     int getY();
 
+    /**
+     * 仅在确定调色板不会变化时允许复用原包。其他存储格式回退到编码后比较。
+     */
+    default boolean isUnchangedBy(BlockView view) {
+        return false;
+    }
+
     int getBlockId(int layer, int x, int y, int z);
 
     void setBlockId(int layer, int x, int y, int z, int id);

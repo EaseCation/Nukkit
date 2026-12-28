@@ -3,6 +3,7 @@ package cn.nukkit.level.format.generic;
 import cn.nukkit.Server;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntitySpawnable;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.ChunkView;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
@@ -96,9 +97,21 @@ public class ChunkRequestTask extends AsyncTask<Void> {
             this.requestedVersions = level.getChunkTaskVersions(view, Level.chunkHash(chunkX, chunkZ));
         }
         networkRevision = chunk.getNetworkRevision();
-        ChunkCachedData cached = view != null && chunk instanceof BaseFullChunk base ? base.getCachedData() : null;
-        original = cached != null && cached.getBlobCache() != null && cached.getNetworkRevision() == networkRevision && cached.getPacketCache() != null
+        ChunkCachedData cached = view != null && chunk instanceof BaseFullChunk base
+                ? level.originalForChunkView(base, Level.chunkHash(chunkX, chunkZ), networkRevision) : null;
+        original = cached != null && cached.getBlobCache() != null && cached.getPacketCache() != null
                 && cached.getPacketCache().getRequestedVersions().containsAll(requestedVersions) ? cached : null;
+    }
+
+    private boolean canReuseOriginal(int minY, int maxY) {
+        ChunkSection[] sections = chunk.getSections();
+        for (int y = minY; y < maxY; y++) {
+            BlockView palette = view.paletteForSection(y);
+            if (palette != null && !sections[Level.subChunkYtoIndex(y)].isUnchangedBy(palette)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -106,6 +119,11 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         try {
             int minChunkY = heightRange.getMinChunkY();
             int maxChunkY = heightRange.getMaxChunkY();
+            // 复用主线程选定的同一份本地或跨房静态缓存，不在异步线程访问缓存容器。
+            if (original != null && level.isCacheChunks() && canReuseOriginal(minChunkY, maxChunkY)) {
+                chunkCachedData = original;
+                return;
+            }
             int chunkYIndexOffset = heightRange.getChunkYIndexOffset();
             int yIndexOffset = heightRange.getYIndexOffset();
 

@@ -233,6 +233,16 @@ public class PalettedSubChunkStorage {
         }
     }
 
+    public boolean isUnchangedBy(BlockView view) {
+        for (int i = 0; i < palette.size(); i++) {
+            int source = palette.getInt(i);
+            if (view.remap(source) != source) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void writeToCache(BinaryStream stream) {
         writeToCache(stream, Blocks::getBlockFullNameById);
     }

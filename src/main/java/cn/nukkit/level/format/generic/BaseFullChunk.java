@@ -31,8 +31,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap;
-import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
 import lombok.extern.log4j.Log4j2;
 
 import javax.annotation.Nullable;
@@ -101,7 +99,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
      * 只在主线程读写；失效时整体置空。
      */
     @Nullable
-    protected transient Reference2ObjectMap<ChunkView, ChunkCachedData> viewCachedData;
+    private transient ChunkViewCache viewCachedData;
 
     /**
      * 网络数据版本号的全局来源。
@@ -113,7 +111,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
     /**
      * 网络数据版本号，与存盘用的 changes 相互独立。
      * changes 会在存盘后归零，不能用来判断异步序列化出的网络数据是否仍然是最新的。
-     * 未修改过的克隆与原区块内容相同，共用同一个版本号和同一份网络缓存。
+     * 未修改过的克隆共享版本号与只读原始编码，不共享可变的视图缓存。
      */
     protected transient volatile long networkRevision = NETWORK_REVISIONS.incrementAndGet();
 
@@ -126,6 +124,8 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
             return null;
         }
 
+        // 克隆对象可能进入异步光照计算，不继承可变的派生缓存容器。
+        chunk.viewCachedData = null;
         if (this.biomes != null) {
             chunk.biomes = this.biomes.clone();
         }
@@ -169,7 +169,7 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
         if (view == null) {
             return cachedData;
         }
-        Reference2ObjectMap<ChunkView, ChunkCachedData> views = viewCachedData;
+        ChunkViewCache views = viewCachedData;
         return views == null ? null : views.get(view);
     }
 
@@ -177,9 +177,9 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
      * 清除某个观察者方块视图的缓存
      */
     public void clearCachedData(ChunkView view) {
-        Reference2ObjectMap<ChunkView, ChunkCachedData> views = viewCachedData;
-        if (views != null) {
-            views.remove(view);
+        ChunkViewCache views = viewCachedData;
+        if (views != null && views.remove(view)) {
+            viewCachedData = null;
         }
     }
 
@@ -191,16 +191,18 @@ public abstract class BaseFullChunk implements FullChunk, ChunkManager {
             this.cachedData = cachedData;
             return;
         }
-        Reference2ObjectMap<ChunkView, ChunkCachedData> views = viewCachedData;
-        if (views == null) {
-            views = new Reference2ObjectArrayMap<>(2);
-            viewCachedData = views;
+        cacheView(view, cachedData);
+    }
+
+    public ChunkViewCache.Result cacheView(ChunkView view, ChunkCachedData data) {
+        if (viewCachedData == null) {
+            viewCachedData = new ChunkViewCache();
         }
-        // 限制同一区块的派生缓存数量，超出后淘汰最早插入的视图。
-        if (views.size() >= 2 && !views.containsKey(view)) {
-            views.remove(views.keySet().iterator().next());
-        }
-        views.put(view, cachedData);
+        return viewCachedData.put(view, data);
+    }
+
+    public void clearDerivedChunkData() {
+        viewCachedData = null;
     }
 
     @Override

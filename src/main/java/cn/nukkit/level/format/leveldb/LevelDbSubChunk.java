@@ -540,6 +540,21 @@ public class LevelDbSubChunk implements ChunkSection {
     }
 
     @Override
+    public boolean isUnchangedBy(BlockView view) {
+        readLock.lock();
+        try {
+            for (PalettedSubChunkStorage storage : storages) {
+                if (storage != null && !storage.isUnchangedBy(view)) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            readLock.unlock();
+        }
+    }
+
+    @Override
     public boolean writeToCache(BinaryStream stream) {
         return writeToCache(stream, Blocks::getBlockFullNameById);
     }

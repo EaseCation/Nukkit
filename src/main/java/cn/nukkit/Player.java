@@ -1005,7 +1005,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
 
             targetLevel.onPlayerAdd(this);
-
             this.usedChunks = new Long2BooleanOpenHashMap();
 
             if (this.onLevelSwitch(oldLevel, targetLevel)) {
@@ -1039,6 +1038,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     // Remove old chunks
     public void removeAllChunks() {
+        clearChunkViews();
         dummyBossBars.values().forEach(DummyBossBar::destroy);
 
         for (long index : new LongArrayList(this.usedChunks.keySet())) {
@@ -1313,6 +1313,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
+        // 正常区块优先，视图刷新只使用剩余预算。
+        if (blockViewResendChunks != null && count < chunksPerTick) {
+            resendBlockViewChunks(chunksPerTick - count);
+        }
         return success;
     }
 
@@ -3377,12 +3381,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.orderChunks();
         }
 
-        if (this.blockViewResendChunks != null) {
-            this.resendBlockViewChunks();
-        }
-
         if (!this.loadQueue.isEmpty() || !this.spawned) {
             this.sendNextChunk();
+        } else if (this.blockViewResendChunks != null && this.canSendQueuedChunk()) {
+            this.resendBlockViewChunks(this.chunksPerTick);
         }
 
         if (this.hasSubChunkRequest()) {
@@ -5705,6 +5707,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             removePermanentInventories();
             this.windows.clear();
             this.windowIndex.clear();
+            clearChunkViews();
             this.usedChunks = new Long2BooleanOpenHashMap();
             this.loadQueue = new Long2IntOpenHashMap();
             this.hasSpawned = new Int2ObjectOpenHashMap<>();
@@ -7625,7 +7628,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public void onChunkChanged(FullChunk chunk) {
-        this.usedChunks.remove(Level.chunkHash(chunk.getX(), chunk.getZ()));
+        long index = Level.chunkHash(chunk.getX(), chunk.getZ());
+        this.usedChunks.remove(index);
+        forgetChunkView(index);
     }
 
     @Override
@@ -8487,9 +8492,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         long index = Level.chunkHash(x, z);
         ChunkView view = null;
-        if (PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length != 0) {
+        if (world.isChunkViewEnabled() && PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length != 0) {
             PlayerChunkViewEvent event = new PlayerChunkViewEvent(this, world, x, z);
             server.getPluginManager().callEvent(event);
+            if (world != level || !connected || closed || !world.isChunkViewEnabled()) {
+                return null;
+            }
             view = event.getView();
         }
         if (view != null) {
@@ -8499,15 +8507,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             chunkViews.put(index, view);
         } else if (chunkViews != null) {
-            chunkViews.remove(index);
+            forgetChunkView(index);
         }
         return view;
     }
 
     public void forgetChunkView(long index) {
         Long2ObjectMap<ChunkView> views = chunkViews;
-        if (views != null) {
-            views.remove(index);
+        if (views != null && views.remove(index) != null && views.isEmpty()) {
+            chunkViews = null;
         }
     }
 
@@ -8523,7 +8531,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (level == null) {
             return;
         }
-        if (chunkViews == null && PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length == 0) {
+        if (chunkViews == null && !level.isChunkViewEnabled()) {
             return;
         }
         // 批量切换只合并此前未发完的坐标，避免每插入一个坐标都扫描整个队列。
@@ -8566,7 +8574,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * 在业务层虚拟方块处理后统一映射两层更新，未命中时复用原包。
      */
     protected DataPacket applyChunkView(DataPacket packet) {
-        if (chunkViews == null) {
+        if (!(packet instanceof UpdateBlockPacket) && !(packet instanceof UpdateSubChunkBlocksPacket) || chunkViews == null) {
             return packet;
         }
         if (packet instanceof UpdateBlockPacket update) {
@@ -8634,13 +8642,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         return remapped;
     }
 
-    private void resendBlockViewChunks() {
+    private void resendBlockViewChunks(int limit) {
         Level level = this.level;
         if (!this.connected || level == null || level != this.blockViewResendLevel || this.getLoaderId() <= 0) {
             this.clearBlockViewResend();
             return;
         }
-        int limit = Math.max(1, this.chunksPerTick);
         int sent = 0;
         int size = this.blockViewResendChunks.size();
         while (this.blockViewResendCursor < size && sent < limit) {
@@ -8656,7 +8663,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             sent++;
         }
-        if (this.blockViewResendCursor >= size) {
+        if (this.blockViewResendCursor >= this.blockViewResendChunks.size()) {
             this.clearBlockViewResend();
         }
     }
