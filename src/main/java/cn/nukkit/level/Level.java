@@ -71,6 +71,8 @@ import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.ints.*;
 import it.unimi.dsi.fastutil.longs.*;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import lombok.extern.log4j.Log4j2;
 import org.apache.commons.io.FileUtils;
 
@@ -308,12 +310,18 @@ public class Level implements ChunkManager, Metadatable {
 //    private final List<BlockUpdateEntry> nextTickUpdates = Lists.newArrayList();
     //private final Map<BlockVector3, Integer> updateQueueIndex = new HashMap<>();
 
+    /**
+     * 世界内玩家用到的方块调色板版本，决定原始区块数据要生成哪些版本
+     */
     private final Map<StaticVersion, LongSet> requestChunkVersions = new EnumMap<>(StaticVersion.class);
-
-    private final Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-
-    private final Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-    private final LongSet chunkSendTasks = new LongOpenHashSet();
+    /**
+     * 原始方块的区块下发队列
+     */
+    private final ChunkSendQueues chunkSendQueues = new ChunkSendQueues();
+    /**
+     * 每个观察者方块视图各一套区块下发队列，序列化任务与缓存互不共享；队列清空后移除
+     */
+    private final Reference2ObjectMap<ChunkView, ChunkSendQueues> viewChunkSendQueues = new Reference2ObjectOpenHashMap<>(2);
 
     @Nullable
     private volatile SharedStaticChunkCache sharedStaticChunkCache;
@@ -1337,6 +1345,9 @@ public class Level implements ChunkManager, Metadatable {
     public void unregisterChunkLoader(ChunkLoader loader, int chunkX, int chunkZ) {
         int hash = loader.getLoaderId();
         long index = Level.chunkHash(chunkX, chunkZ);
+        if (loader instanceof Player player && player.getLevel() == this) {
+            player.forgetChunkView(index);
+        }
         Int2ObjectMap<ChunkLoader> chunks = this.chunkLoaders.get(index);
         if (chunks == null) {
             return;
@@ -3957,21 +3968,23 @@ public class Level implements ChunkManager, Metadatable {
             return false;
         }
         long index = Level.chunkHash(x, z);
-        if (this.cacheChunks && trySendCachedSubChunks(x, z, index, player, dimension)) {
+        ChunkView view = player.getChunkView(index);
+        if (this.cacheChunks && trySendCachedSubChunks(x, z, index, player, dimension, view)) {
             return true;
         }
-        this.subChunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>())
+        ChunkSendQueues queues = this.getChunkSendQueues(view);
+        queues.subChunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>())
                 .computeIfAbsent(loaderId, key -> Pair.of(player, new IntOpenHashSet()))
                 .right()
                 .add(dimension);
-        this.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
+        queues.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
         return true;
     }
 
     /**
      * 当区块已加载且对应协议版本的编码包缓存已就绪时，在主线程直接投递子区块响应，免去 1 tick 排队延迟。
      */
-    private boolean trySendCachedSubChunks(int x, int z, long index, Player player, int dimension) {
+    private boolean trySendCachedSubChunks(int x, int z, long index, Player player, int dimension, @Nullable ChunkView view) {
         if (!player.isConnected() || !isCurrentChunkDimension(player, dimension)) {
             return false;
         }
@@ -3980,7 +3993,7 @@ public class Level implements ChunkManager, Metadatable {
             return false;
         }
         BaseFullChunk chunk = getChunk(x, z, false);
-        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
+        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index, view);
         ChunkPacketCache packetCache;
         if (cachedData == null || (packetCache = cachedData.getPacketCache()) == null) {
             return false;
@@ -3990,6 +4003,14 @@ public class Level implements ChunkManager, Metadatable {
         }
         player.sendSubChunks(dimension, x, z, cachedData.getSubChunkCount(), cachedData, cachedData.getHeightMapType(), cachedData.getHeightMapData());
         return true;
+    }
+
+    @Nullable
+    private ChunkCachedData resolveCachedChunkData(@Nullable BaseFullChunk chunk, long index, @Nullable ChunkView view) {
+        if (view == null) {
+            return resolveCachedChunkData(chunk, index);
+        }
+        return chunk == null ? null : chunk.getCachedData(view);
     }
 
     @Nullable
@@ -4147,7 +4168,7 @@ public class Level implements ChunkManager, Metadatable {
             if (excluded || alreadyCovered) {
                 continue;
             }
-            if (this.chunkSendTasks.contains(index) || this.chunkSendQueue.containsKey(index)) {
+            if (this.chunkSendQueues.chunkSendTasks.contains(index) || this.chunkSendQueues.chunkSendQueue.containsKey(index)) {
                 continue;
             }
             int x = getHashX(index);
@@ -4155,7 +4176,7 @@ public class Level implements ChunkManager, Metadatable {
             if (getChunk(x, z, false) == null) {
                 continue;
             }
-            this.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
+            this.chunkSendQueues.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>());
             scheduled++;
         }
     }
@@ -4186,18 +4207,39 @@ public class Level implements ChunkManager, Metadatable {
         if (loaderId <= 0) {
             return false;
         }
-        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.chunkSendQueue.get(index);
-        return loaders != null && loaders.containsKey(loaderId);
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.chunkSendQueues.chunkSendQueue.get(index);
+        if (loaders != null && loaders.containsKey(loaderId)) {
+            return true;
+        }
+        if (!this.viewChunkSendQueues.isEmpty()) {
+            for (ChunkSendQueues queues : this.viewChunkSendQueues.values()) {
+                Int2ObjectMap<Pair<Player, IntSet>> pending = queues.chunkSendQueue.get(index);
+                if (pending != null && pending.containsKey(loaderId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public void requestChunk(int x, int z, Player player, int dimension) {
         int loaderId = player.getLoaderId();
         Preconditions.checkState(loaderId > 0, player.getName() + " has no chunk loader");
+        player.selectChunkView(this, x, z);
+        resendChunkView(x, z, player, dimension);
+    }
+
+    /**
+     * 已选择视图的区块重发和异步改投，不再次触发插件事件。
+     */
+    public void resendChunkView(int x, int z, Player player, int dimension) {
+        int loaderId = player.getLoaderId();
         long index = Level.chunkHash(x, z);
-        if (this.cacheChunks && trySendCachedChunk(x, z, index, player, dimension)) {
+        ChunkView view = player.getChunkView(index);
+        if (this.cacheChunks && trySendCachedChunk(x, z, index, player, dimension, view)) {
             return;
         }
-        this.chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>())
+        this.getChunkSendQueues(view).chunkSendQueue.computeIfAbsent(index, key -> new Int2ObjectOpenHashMap<>())
                 .computeIfAbsent(loaderId, key -> Pair.of(player, new IntOpenHashSet()))
                 .right()
                 .add(dimension);
@@ -4206,7 +4248,7 @@ public class Level implements ChunkManager, Metadatable {
     /**
      * 当区块已加载且对应协议版本的编码包缓存已就绪时，在主线程直接投递，免去下一 tick 队列和异步往返。
      */
-    private boolean trySendCachedChunk(int x, int z, long index, Player player, int dimension) {
+    private boolean trySendCachedChunk(int x, int z, long index, Player player, int dimension, @Nullable ChunkView view) {
         if (!player.isConnected() || player.usedChunks == null || !player.usedChunks.containsKey(index)) {
             return false;
         }
@@ -4217,7 +4259,7 @@ public class Level implements ChunkManager, Metadatable {
         if (chunk == null) {
             return false;
         }
-        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
+        ChunkCachedData cachedData = resolveCachedChunkData(chunk, index, view);
         ChunkPacketCache packetCache;
         if (cachedData == null || (packetCache = cachedData.getPacketCache()) == null) {
             return false;
@@ -4277,6 +4319,28 @@ public class Level implements ChunkManager, Metadatable {
                 && player.getDummyDimension() == dimension);
     }
 
+    private ChunkSendQueues getChunkSendQueues(@Nullable ChunkView view) {
+        if (view == null) {
+            return this.chunkSendQueues;
+        }
+        return this.viewChunkSendQueues.computeIfAbsent(view, key -> new ChunkSendQueues());
+    }
+
+    /**
+     * 一套区块下发队列。原始方块与每个观察者方块视图各持有一套，避免不同视图的请求共用一份序列化结果。
+     */
+    record ChunkSendQueues(Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue,
+                           Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue,
+                           LongSet chunkSendTasks) {
+        ChunkSendQueues() {
+            this(new Long2ObjectOpenHashMap<>(), new Long2ObjectOpenHashMap<>(), new LongOpenHashSet());
+        }
+
+        private boolean isEmpty() {
+            return chunkSendQueue.isEmpty() && subChunkSendQueue.isEmpty() && chunkSendTasks.isEmpty();
+        }
+    }
+
     /** 区块构建结果可复用，但投递必须仍属于请求者当前的世界与接入状态。 */
     private boolean forEachCurrentChunkDimension(Player player, IntSet dimensions, IntConsumer action) {
         boolean delivered = false;
@@ -4300,11 +4364,53 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private void processChunkRequest() {
-        Iterator<Long2ObjectMap.Entry<Int2ObjectMap<Pair<Player, IntSet>>>> it = this.chunkSendQueue.long2ObjectEntrySet().iterator();
+        this.processChunkRequest(null, this.chunkSendQueues);
+        if (this.viewChunkSendQueues.isEmpty()) {
+            return;
+        }
+        // 改投请求时可能新建其他视图的队列，所以遍历快照
+        for (ChunkView view : new ObjectArrayList<>(this.viewChunkSendQueues.keySet())) {
+            ChunkSendQueues queues = this.viewChunkSendQueues.get(view);
+            if (queues == null) {
+                continue;
+            }
+            this.processChunkRequest(view, queues);
+            if (queues.isEmpty()) {
+                this.viewChunkSendQueues.remove(view);
+            }
+        }
+    }
+
+    /**
+     * 玩家在请求排队期间切换了观察者方块视图时，把请求改投到当前视图的队列，避免下发旧视图的数据。
+     *
+     * @return 请求是否已不属于本队列，调用方应把它从本队列移除
+     */
+    private boolean rerouteChunkRequest(@Nullable ChunkView view, Player player, IntSet dimensions, int x, int z, boolean subChunks) {
+        if (player.getChunkView(Level.chunkHash(x, z)) == view) {
+            return false;
+        }
+        if (player.getLevel() != this || player.getLoaderId() <= 0) {
+            return true;
+        }
+        IntIterator iterator = dimensions.iterator();
+        while (iterator.hasNext()) {
+            int dimension = iterator.nextInt();
+            if (subChunks) {
+                this.requestSubChunks(x, z, player, dimension);
+            } else {
+                this.resendChunkView(x, z, player, dimension);
+            }
+        }
+        return true;
+    }
+
+    private void processChunkRequest(@Nullable ChunkView view, ChunkSendQueues queues) {
+        Iterator<Long2ObjectMap.Entry<Int2ObjectMap<Pair<Player, IntSet>>>> it = queues.chunkSendQueue.long2ObjectEntrySet().iterator();
         while (it.hasNext()) {
             Long2ObjectMap.Entry<Int2ObjectMap<Pair<Player, IntSet>>> entry = it.next();
             long index = entry.getLongKey();
-            if (!this.chunkSendTasks.add(index)) {
+            if (!queues.chunkSendTasks.add(index)) {
                 continue;
             }
             boolean requestFullChunk = false;
@@ -4313,7 +4419,7 @@ public class Level implements ChunkManager, Metadatable {
             int z = getHashZ(index);
             BaseFullChunk chunk = getChunk(x, z);
             if (chunk != null) {
-                ChunkCachedData cachedData = resolveCachedChunkData(chunk, index);
+                ChunkCachedData cachedData = resolveCachedChunkData(chunk, index, view);
                 ChunkPacketCache packetCache;
                 if (cachedData != null && (packetCache = cachedData.getPacketCache()) != null) {
                     int subChunkCount = cachedData.getSubChunkCount();
@@ -4324,6 +4430,11 @@ public class Level implements ChunkManager, Metadatable {
                         Player player = pair.left();
 
                         if (!player.isConnected() || !player.usedChunks.containsKey(index)) {
+                            iter.remove();
+                            continue;
+                        }
+
+                        if (this.rerouteChunkRequest(view, player, pair.right(), x, z, false)) {
                             iter.remove();
                             continue;
                         }
@@ -4370,7 +4481,7 @@ public class Level implements ChunkManager, Metadatable {
                         this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                     }
 
-                    Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.get(index);
+                    Int2ObjectMap<Pair<Player, IntSet>> loaders = queues.subChunkSendQueue.get(index);
                     if (loaders != null) {
                         Iterator<Pair<Player, IntSet>> iterator = loaders.values().iterator();
                         while (iterator.hasNext()) {
@@ -4378,6 +4489,11 @@ public class Level implements ChunkManager, Metadatable {
                             Player player = pair.left();
 
                             if (!player.isConnected()) {
+                                iterator.remove();
+                                continue;
+                            }
+
+                            if (this.rerouteChunkRequest(view, player, pair.right(), x, z, true)) {
                                 iterator.remove();
                                 continue;
                             }
@@ -4398,17 +4514,17 @@ public class Level implements ChunkManager, Metadatable {
                         }
 
                         if (!requestSubChunks) {
-                            this.subChunkSendQueue.remove(index);
+                            queues.subChunkSendQueue.remove(index);
                         }
                     }
 
                     if (!requestFullChunk && !requestSubChunks) {
-                        if (entry.getValue().isEmpty() && this.subChunkSendQueue.get(index) == null
+                        if (view == null && entry.getValue().isEmpty() && queues.subChunkSendQueue.get(index) == null
                                 && needsSharedStaticPrewarm(index, packetCache)) {
                             requestFullChunk = true;
                         } else {
                             it.remove();
-                            this.chunkSendTasks.remove(index);
+                            queues.chunkSendTasks.remove(index);
                             continue;
                         }
                     }
@@ -4418,48 +4534,53 @@ public class Level implements ChunkManager, Metadatable {
             Int2ObjectMap<Pair<Player, IntSet>> queuedLoaders = entry.getValue();
             AsyncTask<?> task;
             try {
-                task = provider != null ? this.provider.requestChunkTask(x, z) : null;
+                task = provider == null ? null : view == null
+                        ? provider.requestChunkTask(x, z) : provider.requestChunkTask(x, z, view);
                 if (task != null) {
                     this.server.getScheduler().scheduleAsyncTask(null, task);
                     continue;
                 }
             } catch (RuntimeException e) {
                 it.remove();
-                this.failChunkRequest(index, x, z, queuedLoaders);
+                this.failChunkRequest(queues, view, index, x, z, queuedLoaders);
                 log.error("Failed to start chunk network serialization: [{},{}] {}", x, z, this.getFolderName(), e);
                 continue;
             }
 
             // no such chunk
             it.remove();
-            this.failChunkRequest(index, x, z, queuedLoaders);
+            this.failChunkRequest(queues, view, index, x, z, queuedLoaders);
         }
     }
 
-    private void failChunkRequest(long index, int x, int z) {
-        this.failChunkRequest(index, x, z, null);
-    }
-
-    private void failChunkRequest(long index, int x, int z, Int2ObjectMap<Pair<Player, IntSet>> removedLoaders) {
-        if (!this.chunkSendTasks.remove(index)) {
+    private void failChunkRequest(ChunkSendQueues queues, @Nullable ChunkView view, long index, int x, int z, @Nullable Int2ObjectMap<Pair<Player, IntSet>> removedLoaders) {
+        if (!queues.chunkSendTasks.remove(index)) {
             return;
         }
-        Int2ObjectMap<Pair<Player, IntSet>> loaders = removedLoaders != null ? removedLoaders : this.chunkSendQueue.remove(index);
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = removedLoaders != null ? removedLoaders : queues.chunkSendQueue.remove(index);
         if (loaders != null) {
             for (Pair<Player, IntSet> pair : loaders.values()) {
-                this.clearPendingChunkIfUndelivered(index, x, z, pair.left(), false);
+                Player player = pair.left();
+                if (player.isConnected() && player.usedChunks.containsKey(index)
+                        && rerouteChunkRequest(view, player, pair.right(), x, z, false)) {
+                    continue;
+                }
+                this.clearPendingChunkIfUndelivered(index, x, z, player, false);
             }
         }
-        this.failSubChunkRequests(index, x, z);
+        this.failSubChunkRequests(queues, view, index, x, z);
     }
 
-    private void failSubChunkRequests(long index, int x, int z) {
-        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.remove(index);
+    private void failSubChunkRequests(ChunkSendQueues queues, @Nullable ChunkView view, long index, int x, int z) {
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = queues.subChunkSendQueue.remove(index);
         if (loaders == null) {
             return;
         }
         for (Pair<Player, IntSet> pair : loaders.values()) {
             Player player = pair.left();
+            if (player.isConnected() && rerouteChunkRequest(view, player, pair.right(), x, z, true)) {
+                continue;
+            }
             forEachCurrentChunkDimension(player, pair.right(), dimension -> player.onSubChunkRequestFail(dimension, x, z));
         }
     }
@@ -4476,8 +4597,20 @@ public class Level implements ChunkManager, Metadatable {
      * 在主线程结算失败的异步区块网络序列化任务。
      */
     public void chunkRequestFailureCallback(int x, int z) {
+        this.chunkRequestFailureCallback(x, z, null);
+    }
+
+    /**
+     * 在主线程结算失败的异步区块网络序列化任务。
+     * @param view 任务使用的观察者方块视图，为空时为原始方块
+     */
+    public void chunkRequestFailureCallback(int x, int z, @Nullable ChunkView view) {
+        ChunkSendQueues queues = view == null ? this.chunkSendQueues : this.viewChunkSendQueues.get(view);
+        if (queues == null) {
+            return;
+        }
         long index = Level.chunkHash(x, z);
-        this.failChunkRequest(index, x, z);
+        this.failChunkRequest(queues, view, index, x, z, null);
     }
 
     /**
@@ -4485,6 +4618,15 @@ public class Level implements ChunkManager, Metadatable {
      * If this.cacheChunks == false, the ChunkPacketCache can be null;
      */
     public void chunkRequestCallback(long networkRevision, int x, int z, ChunkCachedData cachedData, Map<StaticVersion, byte[]> fullChunkPayloads, byte[] subRequestModeFullChunkPayload, byte[] subRequestModeFullChunkPayloadLegacy, Map<StaticVersion, byte[][]> subChunkPayloads) {
+        this.chunkRequestCallback(networkRevision, x, z, null, cachedData, fullChunkPayloads, subRequestModeFullChunkPayload, subRequestModeFullChunkPayloadLegacy, subChunkPayloads);
+    }
+
+    /**
+     * 主线程接收编码结果，未启用区块缓存时包缓存为空。
+     * @param view 任务使用的观察者方块视图，为空时为原始方块
+     */
+    public void chunkRequestCallback(long networkRevision, int x, int z, @Nullable ChunkView view, ChunkCachedData cachedData, Map<StaticVersion, byte[]> fullChunkPayloads, byte[] subRequestModeFullChunkPayload, byte[] subRequestModeFullChunkPayloadLegacy, Map<StaticVersion, byte[][]> subChunkPayloads) {
+        ChunkSendQueues queues = view == null ? this.chunkSendQueues : this.viewChunkSendQueues.get(view);
         long index = Level.chunkHash(x, z);
         int subChunkCount = cachedData.getSubChunkCount();
         byte[] heightMapType = cachedData.getHeightMapType();
@@ -4494,18 +4636,25 @@ public class Level implements ChunkManager, Metadatable {
             BaseFullChunk chunk = getChunk(x, z, false);
             // 序列化期间区块内容或方块实体数据发生过变化时，这份数据不能进缓存
             if (chunk != null && chunk.getNetworkRevision() == networkRevision) {
-                chunk.setCachedData(cachedData);
+                if (view == null || cachedData.getPacketCache() != null) {
+                    chunk.setCachedData(view, cachedData);
+                }
                 SharedStaticChunkCache shared = this.sharedStaticChunkCache;
-                if (shared != null && cachedData.getPacketCache() != null && !isChunkExcludedFromSharedCache(index)) {
+                if (view == null && shared != null && cachedData.getPacketCache() != null && !isChunkExcludedFromSharedCache(index)) {
                     shared.putOrUpgrade(index, cachedData);
                 }
             }
         }
 
+        if (queues == null) {
+            // 该视图的玩家都已离开，结果只留作缓存
+            return;
+        }
+
         ChunkPacketCache packetCache = cachedData.getPacketCache();
         if (packetCache != null) {
-            if (this.chunkSendTasks.remove(index)) {
-                Int2ObjectMap<Pair<Player, IntSet>> loaders = this.chunkSendQueue.remove(index);
+            if (queues.chunkSendTasks.remove(index)) {
+                Int2ObjectMap<Pair<Player, IntSet>> loaders = queues.chunkSendQueue.remove(index);
                 if (loaders != null) {
                     for (Pair<Player, IntSet> pair : loaders.values()) {
                         Player player = pair.left();
@@ -4514,6 +4663,10 @@ public class Level implements ChunkManager, Metadatable {
                         }
 
                         if (!player.usedChunks.containsKey(index)) {
+                            continue;
+                        }
+
+                        if (this.rerouteChunkRequest(view, player, pair.right(), x, z, false)) {
                             continue;
                         }
 
@@ -4543,7 +4696,7 @@ public class Level implements ChunkManager, Metadatable {
                         }
 
                         if (packet == null) {
-                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
+                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> resendChunkView(x, z, player, dimension));
                             if (!requeued) {
                                 this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                             }
@@ -4557,11 +4710,15 @@ public class Level implements ChunkManager, Metadatable {
                 }
             }
 
-            Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.remove(index);
+            Int2ObjectMap<Pair<Player, IntSet>> loaders = queues.subChunkSendQueue.remove(index);
             if (loaders != null) {
                 for (Pair<Player, IntSet> pair : loaders.values()) {
                     Player player = pair.left();
                     if (!player.isConnected()) {
+                        continue;
+                    }
+
+                    if (this.rerouteChunkRequest(view, player, pair.right(), x, z, true)) {
                         continue;
                     }
 
@@ -4570,7 +4727,7 @@ public class Level implements ChunkManager, Metadatable {
                         continue;
                     }
 
-                    if (!fullChunkPayloads.containsKey(blockVersion)) {
+                    if (!packetCache.hasRequested(blockVersion)) {
                         forEachCurrentChunkDimension(player, pair.right(), dimension -> requestSubChunks(x, z, player, dimension));
                         continue;
                     }
@@ -4583,16 +4740,19 @@ public class Level implements ChunkManager, Metadatable {
         }
 
         Int2ObjectMap<Pair<Player, IntSet>> chunkLoaders;
-        if (this.chunkSendTasks.remove(index) && (chunkLoaders = this.chunkSendQueue.remove(index)) != null) {
+        if (queues.chunkSendTasks.remove(index) && (chunkLoaders = queues.chunkSendQueue.remove(index)) != null) {
             for (Pair<Player, IntSet> pair : chunkLoaders.values()) {
                 Player player = pair.left();
                 if (player.isConnected() && player.usedChunks.containsKey(index)) {
+                    if (this.rerouteChunkRequest(view, player, pair.right(), x, z, false)) {
+                        continue;
+                    }
                     StaticVersion blockVersion = player.getBlockVersion();
                     byte[] data;
                     if (blockVersion != null) {
                         data = fullChunkPayloads.get(blockVersion);
                         if (data == null) {
-                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> requestChunk(x, z, player, dimension));
+                            boolean requeued = forEachCurrentChunkDimension(player, pair.right(), dimension -> resendChunkView(x, z, player, dimension));
                             if (!requeued) {
                                 this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                             }
@@ -4609,11 +4769,15 @@ public class Level implements ChunkManager, Metadatable {
             }
         }
 
-        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.remove(index);
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = queues.subChunkSendQueue.remove(index);
         if (loaders != null) {
             for (Pair<Player, IntSet> pair : loaders.values()) {
                 Player player = pair.left();
                 if (!player.isConnected()) {
+                    continue;
+                }
+
+                if (this.rerouteChunkRequest(view, player, pair.right(), x, z, true)) {
                     continue;
                 }
 
@@ -6087,6 +6251,46 @@ public class Level implements ChunkManager, Metadatable {
 
     public Map<StaticVersion, LongSet> getRequestChunkVersions() {
         return requestChunkVersions;
+    }
+
+    /**
+     * 视图只生成等待者需要的协议版本，保留已经生成的版本，避免两种客户端交替请求时反复重建。
+     */
+    public Set<StaticVersion> getChunkTaskVersions(ChunkView view, long chunkIndex) {
+        Set<StaticVersion> versions = EnumSet.noneOf(StaticVersion.class);
+        BaseFullChunk chunk = getChunk(getHashX(chunkIndex), getHashZ(chunkIndex), false);
+        ChunkCachedData data = chunk == null ? null : chunk.getCachedData(view);
+        if (data != null && data.getPacketCache() != null) {
+            versions.addAll(data.getPacketCache().getRequestedVersions());
+        }
+        ChunkSendQueues queues = this.viewChunkSendQueues.get(view);
+        if (queues != null) {
+            addQueuedVersions(versions, queues.chunkSendQueue.get(chunkIndex));
+            addQueuedVersions(versions, queues.subChunkSendQueue.get(chunkIndex));
+        }
+        return versions;
+    }
+
+    private static void addQueuedVersions(Set<StaticVersion> versions, @Nullable Int2ObjectMap<Pair<Player, IntSet>> loaders) {
+        if (loaders == null) {
+            return;
+        }
+        for (Pair<Player, IntSet> pair : loaders.values()) {
+            StaticVersion blockVersion = pair.left().getBlockVersion();
+            if (blockVersion != null) {
+                versions.add(blockVersion);
+            }
+        }
+    }
+
+    /**
+     * 清除本世界已加载区块上某个观察者方块视图的缓存。不再使用的视图实例应调用此方法释放内存，
+     * 否则其缓存会保留到区块内容变化或卸载。
+     */
+    public void clearChunkViewCache(ChunkView view) {
+        for (BaseFullChunk chunk : this.getChunks().values()) {
+            chunk.clearCachedData(view);
+        }
     }
 
     public void setDisableChunkTick(boolean disable) {

@@ -328,6 +328,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Nullable
     protected StaticVersion blockVersion;
 
+    /**
+     * 观察者方块视图：区块与方块更新下发给该玩家前按视图替换方块，为空时看到原始方块。
+     */
+    @Nullable
+    private volatile Long2ObjectMap<ChunkView> chunkViews;
+    /**
+     * 视图变更后待按新视图重发的区块，按距离由近到远排列，每 tick 最多重发 chunksPerTick 个
+     */
+    @Nullable
+    private LongList blockViewResendChunks;
+    private int blockViewResendCursor;
+    /**
+     * 待重发区块所属的世界；玩家切换世界后剩余的重发作废
+     */
+    @Nullable
+    private Level blockViewResendLevel;
+
     protected int formWindowCount = 0;
     protected Int2ObjectMap<FormWindow> formWindows = new Int2ObjectOpenHashMap<>();
     protected Int2ObjectMap<FormWindow> serverSettings = new Int2ObjectOpenHashMap<>();
@@ -979,6 +996,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Level oldLevel = this.level;
         if (super.switchLevel(targetLevel)) {
             this.advanceMovementEpoch();
+            clearChunkViews();
             // Remove old chunks
             for (long index : new LongArrayList(this.usedChunks.keySet())) {
                 int chunkX = Level.getHashX(index);
@@ -1487,6 +1505,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return packet successfully sent
      */
     public boolean dataPacket(DataPacket packet) {
+        packet = applyChunkView(packet);
         if (!this.connected) {
             return false;
         }
@@ -3356,6 +3375,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (this.nextChunkOrderRun-- <= 0 || this.chunk == null) {
             this.orderChunks();
+        }
+
+        if (this.blockViewResendChunks != null) {
+            this.resendBlockViewChunks();
         }
 
         if (!this.loadQueue.isEmpty() || !this.spawned) {
@@ -8449,6 +8472,199 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     @Nullable
     public StaticVersion getBlockVersion() {
         return blockVersion;
+    }
+
+    @Nullable
+    public ChunkView getChunkView(long index) {
+        Long2ObjectMap<ChunkView> views = chunkViews;
+        return views == null ? null : views.get(index);
+    }
+
+    @Nullable
+    public ChunkView selectChunkView(Level world, int x, int z) {
+        if (world != this.level) {
+            return null;
+        }
+        long index = Level.chunkHash(x, z);
+        ChunkView view = null;
+        if (PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length != 0) {
+            PlayerChunkViewEvent event = new PlayerChunkViewEvent(this, world, x, z);
+            server.getPluginManager().callEvent(event);
+            view = event.getView();
+        }
+        if (view != null) {
+            // 异步发送的增量包也可能读取选择结果，默认视图不分配映射。
+            if (chunkViews == null) {
+                chunkViews = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+            }
+            chunkViews.put(index, view);
+        } else if (chunkViews != null) {
+            chunkViews.remove(index);
+        }
+        return view;
+    }
+
+    public void forgetChunkView(long index) {
+        Long2ObjectMap<ChunkView> views = chunkViews;
+        if (views != null) {
+            views.remove(index);
+        }
+    }
+
+    private void clearChunkViews() {
+        chunkViews = null;
+        clearBlockViewResend();
+    }
+
+    /**
+     * 主线程切换场景。立即更新排队请求的视图，已下发区块按距离限速重发。
+     */
+    public void invalidateChunkViews() {
+        if (level == null) {
+            return;
+        }
+        if (chunkViews == null && PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length == 0) {
+            return;
+        }
+        // 批量切换只合并此前未发完的坐标，避免每插入一个坐标都扫描整个队列。
+        LongSet pending = blockViewResendChunks == null ? null :
+                new LongOpenHashSet(blockViewResendChunks.subList(blockViewResendCursor, blockViewResendChunks.size()));
+        for (LongIterator it = usedChunks.keySet().iterator(); it.hasNext();) {
+            long index = it.nextLong();
+            ChunkView previous = getChunkView(index);
+            if (selectChunkView(level, Level.getHashX(index), Level.getHashZ(index)) != previous
+                    && usedChunks.get(index) && (pending == null || !pending.contains(index))) {
+                queueViewResend(index);
+            }
+        }
+        if (blockViewResendChunks != null) {
+            blockViewResendChunks.subList(blockViewResendCursor, blockViewResendChunks.size()).unstableSort(chunkComparator.snapshot());
+            blockViewResendLevel = level;
+        }
+    }
+
+    public void invalidateChunkView(int x, int z) {
+        long index = Level.chunkHash(x, z);
+        if (level == null || !usedChunks.containsKey(index)) {
+            return;
+        }
+        selectChunkView(level, x, z);
+        if (usedChunks.get(index) && (blockViewResendChunks == null || blockViewResendChunks.lastIndexOf(index) < blockViewResendCursor)) {
+            queueViewResend(index);
+        }
+    }
+
+    private void queueViewResend(long index) {
+        if (blockViewResendChunks == null) {
+            blockViewResendChunks = new LongArrayList();
+            blockViewResendLevel = level;
+        }
+        blockViewResendChunks.add(index);
+    }
+
+    /**
+     * 在业务层虚拟方块处理后统一映射两层更新，未命中时复用原包。
+     */
+    protected DataPacket applyChunkView(DataPacket packet) {
+        if (chunkViews == null) {
+            return packet;
+        }
+        if (packet instanceof UpdateBlockPacket update) {
+            ChunkView view = getChunkView(Level.chunkHash(update.x >> 4, update.z >> 4));
+            if (view != null) {
+                int source = update.blockId << Block.BLOCK_META_BITS | update.blockData;
+                int target = view.remapUpdate(update.x, update.y, update.z, update.dataLayer, source);
+                if (target != source) {
+                    UpdateBlockPacket mapped = new UpdateBlockPacket();
+                    mapped.x = update.x;
+                    mapped.y = update.y;
+                    mapped.z = update.z;
+                    mapped.flags = update.flags;
+                    mapped.dataLayer = update.dataLayer;
+                    mapped.blockId = target >> Block.BLOCK_META_BITS;
+                    mapped.blockData = target & Block.BLOCK_META_MASK;
+                    return mapped;
+                }
+            }
+        } else if (packet instanceof UpdateSubChunkBlocksPacket update) {
+            ChunkView view = getChunkView(Level.chunkHash(update.subChunkBlockX >> 4, update.subChunkBlockZ >> 4));
+            if (view != null) {
+                return remapSubChunkBlocks(update, view);
+            }
+        }
+        return packet;
+    }
+
+    /**
+     * 按观察者方块视图改写子区块方块更新包；没有方块需要替换时返回原包。
+     */
+    private static UpdateSubChunkBlocksPacket remapSubChunkBlocks(UpdateSubChunkBlocksPacket packet, ChunkView view) {
+        BlockChangeEntry[] layer0 = remapBlockChanges(packet.layer0, view, 0);
+        BlockChangeEntry[] layer1 = remapBlockChanges(packet.layer1, view, 1);
+        if (layer0 == packet.layer0 && layer1 == packet.layer1) {
+            return packet;
+        }
+        UpdateSubChunkBlocksPacket remapped = new UpdateSubChunkBlocksPacket();
+        remapped.subChunkBlockX = packet.subChunkBlockX;
+        remapped.subChunkBlockY = packet.subChunkBlockY;
+        remapped.subChunkBlockZ = packet.subChunkBlockZ;
+        remapped.layer0 = layer0;
+        remapped.layer1 = layer1;
+        return remapped;
+    }
+
+    @Nullable
+    private static BlockChangeEntry[] remapBlockChanges(@Nullable BlockChangeEntry[] entries, ChunkView view, int layer) {
+        if (entries == null) {
+            return null;
+        }
+        BlockChangeEntry[] remapped = entries;
+        for (int i = 0; i < entries.length; i++) {
+            BlockChangeEntry entry = entries[i];
+            int block = view.remapUpdate(entry.x(), entry.y(), entry.z(), layer, entry.block());
+            if (block == entry.block()) {
+                continue;
+            }
+            if (remapped == entries) {
+                remapped = entries.clone();
+            }
+            remapped[i] = new BlockChangeEntry(entry.x(), entry.y(), entry.z(), block, entry.flags(),
+                    entry.syncedUpdateEntityUniqueId(), entry.syncedUpdateType());
+        }
+        return remapped;
+    }
+
+    private void resendBlockViewChunks() {
+        Level level = this.level;
+        if (!this.connected || level == null || level != this.blockViewResendLevel || this.getLoaderId() <= 0) {
+            this.clearBlockViewResend();
+            return;
+        }
+        int limit = Math.max(1, this.chunksPerTick);
+        int sent = 0;
+        int size = this.blockViewResendChunks.size();
+        while (this.blockViewResendCursor < size && sent < limit) {
+            long index = this.blockViewResendChunks.getLong(this.blockViewResendCursor++);
+            // 已卸载的区块无需重发；重新进入加载队列的区块会按当前视图正常发送
+            if (!this.usedChunks.get(index)) {
+                continue;
+            }
+            level.resendChunkView(Level.getHashX(index), Level.getHashZ(index), this, getDummyDimension());
+            // 发包事件可能同步引起世界切换。
+            if (blockViewResendLevel != level || blockViewResendChunks == null) {
+                return;
+            }
+            sent++;
+        }
+        if (this.blockViewResendCursor >= size) {
+            this.clearBlockViewResend();
+        }
+    }
+
+    private void clearBlockViewResend() {
+        this.blockViewResendChunks = null;
+        this.blockViewResendCursor = 0;
+        this.blockViewResendLevel = null;
     }
 
     @Beta

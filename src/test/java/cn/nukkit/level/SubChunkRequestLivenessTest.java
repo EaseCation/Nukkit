@@ -1,5 +1,6 @@
 package cn.nukkit.level;
 
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.level.format.Chunk;
@@ -60,9 +61,8 @@ class SubChunkRequestLivenessTest {
         LongSet chunkSendTasks = new LongOpenHashSet();
 
         setField(level, "provider", provider);
-        setField(level, "chunkSendQueue", chunkSendQueue);
-        setField(level, "subChunkSendQueue", subChunkSendQueue);
-        setField(level, "chunkSendTasks", chunkSendTasks);
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(player.getLoaderId()).thenReturn(7);
         when(provider.getChunk(52, 29, false)).thenReturn(null);
 
@@ -175,9 +175,8 @@ class SubChunkRequestLivenessTest {
         LongSet chunkSendTasks = new LongOpenHashSet();
 
         setField(level, "provider", provider);
-        setField(level, "chunkSendQueue", chunkSendQueue);
-        setField(level, "subChunkSendQueue", subChunkSendQueue);
-        setField(level, "chunkSendTasks", chunkSendTasks);
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(player.getLoaderId()).thenReturn(29);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(mock(BaseFullChunk.class));
 
@@ -351,9 +350,8 @@ class SubChunkRequestLivenessTest {
         setField(level, "chunkTickList", new Long2IntOpenHashMap());
         setField(level, "lastChunkPos", new long[4]);
         setField(level, "lastChunk", new BaseFullChunk[4]);
-        setField(level, "chunkSendQueue", chunkSendQueue);
-        setField(level, "subChunkSendQueue", subChunkSendQueue);
-        setField(level, "chunkSendTasks", chunkSendTasks);
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(server.isPrimaryThread()).thenReturn(false);
     }
 

@@ -1,5 +1,7 @@
 package cn.nukkit;
 
+import cn.nukkit.level.ChunkQueueFixture;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import cn.nukkit.block.Block;
 import cn.nukkit.data.ServerConfiguration;
 import cn.nukkit.entity.attribute.Attribute;
@@ -144,9 +146,8 @@ class PlayerChunkStreamingTest {
         setField(level, "players", new Long2ObjectOpenHashMap<Player>());
         setField(level, "entities", new Long2ObjectOpenHashMap<>());
         setField(level, "updateEntities", new Long2ObjectOpenHashMap<>());
-        setField(level, "chunkSendQueue", chunkSendQueue);
-        setField(level, "subChunkSendQueue", subChunkSendQueue);
-        setField(level, "chunkSendTasks", chunkSendTasks);
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         doReturn(Dimension.OVERWORLD).when(level).getDimension();
         doReturn(Collections.emptyMap()).when(level).getChunkEntities(anyInt(), anyInt());
         doNothing().when(level).checkSleep();
@@ -564,9 +565,8 @@ class PlayerChunkStreamingTest {
         Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
         Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
         LongSet chunkSendTasks = new LongOpenHashSet();
-        setField(level, "chunkSendQueue", chunkSendQueue);
-        setField(level, "subChunkSendQueue", subChunkSendQueue);
-        setField(level, "chunkSendTasks", chunkSendTasks);
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
 
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         LevelChunkPacket12060 cachedPacket = new LevelChunkPacket12060();

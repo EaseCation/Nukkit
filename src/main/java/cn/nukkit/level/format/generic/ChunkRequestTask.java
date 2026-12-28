@@ -1,9 +1,9 @@
 package cn.nukkit.level.format.generic;
 
 import cn.nukkit.Server;
-import cn.nukkit.block.Blocks;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntitySpawnable;
+import cn.nukkit.level.ChunkView;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.HeightRange;
@@ -28,6 +28,7 @@ import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import lombok.extern.log4j.Log4j2;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -56,6 +57,11 @@ public class ChunkRequestTask extends AsyncTask<Void> {
     private final BlockEntity[] blockEntities;
     private final Level level;
     private final Set<StaticVersion> requestedVersions;
+    /**
+     * 本次序列化使用的观察者方块视图，为空时生成原始区块数据
+     */
+    @Nullable
+    private final ChunkView view;
 
     private final Map<StaticVersion, byte[]> fullChunkPayloads = new EnumMap<>(StaticVersion.class);
 
@@ -64,9 +70,16 @@ public class ChunkRequestTask extends AsyncTask<Void> {
     private final Map<StaticVersion, byte[][]> subChunkPayloads = new EnumMap<>(StaticVersion.class);
 
     private ChunkCachedData chunkCachedData;
+    @Nullable
+    private final ChunkCachedData original;
 
     public ChunkRequestTask(Chunk chunk) {
+        this(chunk, null);
+    }
+
+    public ChunkRequestTask(Chunk chunk, @Nullable ChunkView view) {
         this.chunk = chunk;
+        this.view = view;
         chunkX = chunk.getX();
         chunkZ = chunk.getZ();
         heightRange = chunk.getHeightRange();
@@ -75,10 +88,17 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         borders = chunk.getBorders().clone();
         LevelProvider provider = chunk.getProvider();
         level = provider.getLevel();
-        this.requestedVersions = EnumSet.copyOf(PRELOAD_VERSIONS);
-        this.requestedVersions.addAll(level.getRequestChunkVersions().keySet());
-        level.collectExtraChunkRequestVersions(chunkX, chunkZ, this.requestedVersions);
+        if (view == null) {
+            this.requestedVersions = EnumSet.copyOf(PRELOAD_VERSIONS);
+            this.requestedVersions.addAll(level.getRequestChunkVersions().keySet());
+            level.collectExtraChunkRequestVersions(chunkX, chunkZ, this.requestedVersions);
+        } else {
+            this.requestedVersions = level.getChunkTaskVersions(view, Level.chunkHash(chunkX, chunkZ));
+        }
         networkRevision = chunk.getNetworkRevision();
+        ChunkCachedData cached = view != null && chunk instanceof BaseFullChunk base ? base.getCachedData() : null;
+        original = cached != null && cached.getBlobCache() != null && cached.getNetworkRevision() == networkRevision && cached.getPacketCache() != null
+                && cached.getPacketCache().getRequestedVersions().containsAll(requestedVersions) ? cached : null;
     }
 
     @Override
@@ -213,15 +233,25 @@ public class ChunkRequestTask extends AsyncTask<Void> {
             Long2ObjectMap<byte[]> blobsLegacy = new Long2ObjectOpenHashMap<>(blobCount);
             LongList blobIdsLegacy = new LongArrayList(blobCount);
 
+            boolean unchanged = original != null && original.getSubChunkCount() == count;
             for (int chunkY = minChunkY; chunkY <= topChunkY; chunkY++) {
                 stream.reuse();
                 emptySection[Level.yToIndex(chunkY, chunkYIndexOffset)] = sections[Level.subChunkYtoIndex(chunkY)]
-                        .writeToCache(stream, Blocks::getBlockFullNameById);
+                        .writeToCache(stream, view == null ? null : view.paletteForSection(chunkY));
                 byte[] subChunk = stream.getBuffer();
 
                 long hash = Hash.xxh64(subChunk);
+                if (unchanged && (original.getBlobCache().getBlobIds()[chunkY - minChunkY] != hash
+                        || !Arrays.equals(original.getBlobCache().getBlobs().get(hash), subChunk))) {
+                    unchanged = false;
+                }
                 blobIds.add(hash);
                 blobs.put(hash, subChunk);
+            }
+            // 同一网络版本且各段内容相同，直接共享整份编码结果，跳过协议转换和压缩。
+            if (unchanged && level.isCacheChunks()) {
+                chunkCachedData = original;
+                return;
             }
             blobsLegacy.putAll(blobs);
             blobIdsLegacy.addAll(blobIds);
@@ -256,7 +286,7 @@ public class ChunkRequestTask extends AsyncTask<Void> {
                 for (int chunkY = minChunkY; chunkY <= topChunkY; chunkY++) {
                     int mark = stream.getCount();
                     if (available) {
-                        sections[Level.subChunkYtoIndex(chunkY)].writeTo(stream, version);
+                        sections[Level.subChunkYtoIndex(chunkY)].writeTo(stream, version, view == null ? null : view.paletteForSection(chunkY));
                     } else {
                         stream.putByte(8); // version
                         stream.putByte(0); // empty
@@ -359,17 +389,21 @@ public class ChunkRequestTask extends AsyncTask<Void> {
 
             chunkCachedData = new ChunkCachedData(count, heightmapType, heightmapData, emptySection, new ChunkBlobCache(blobIds.toLongArray(), blobs, blobIdsLegacy.toLongArray(), blobsLegacy, cacheModeFullChunkPayload, borderBlocks, subChunkBlockEntities), packetCache, networkRevision);
         } catch (Exception e) {
-            log.warn("Chunk network serialization failed: [{},{}] {}", chunkX, chunkZ, level.getFolderName(), e);
+            log.warn("Chunk network serialization failed: [{},{}] {} view {}", chunkX, chunkZ, level.getFolderName(), view, e);
         }
     }
 
     @Override
     public void onCompletion(Server server) {
         if (chunkCachedData == null) {
-            level.chunkRequestFailureCallback(chunkX, chunkZ);
+            if (view == null) {
+                level.chunkRequestFailureCallback(chunkX, chunkZ);
+            } else {
+                level.chunkRequestFailureCallback(chunkX, chunkZ, view);
+            }
             return;
         }
-        level.chunkRequestCallback(networkRevision, chunkX, chunkZ, chunkCachedData, fullChunkPayloads, subRequestModeFullChunkPayload, subRequestModeFullChunkPayloadLegacy, subChunkPayloads);
+        level.chunkRequestCallback(networkRevision, chunkX, chunkZ, view, chunkCachedData, fullChunkPayloads, subRequestModeFullChunkPayload, subRequestModeFullChunkPayloadLegacy, subChunkPayloads);
     }
 
     public static boolean addPreloadVersion(StaticVersion version) {

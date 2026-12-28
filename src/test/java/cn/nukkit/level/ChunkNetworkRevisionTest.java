@@ -1,5 +1,6 @@
 package cn.nukkit.level;
 
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import cn.nukkit.Player;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.format.LevelProvider;
@@ -149,9 +150,8 @@ class ChunkNetworkRevisionTest {
     private static Level levelWithChunk(BaseFullChunk chunk) throws Exception {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         setField(level, "provider", mock(LevelProvider.class));
-        setField(level, "chunkSendQueue", new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>());
-        setField(level, "subChunkSendQueue", new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>());
-        setField(level, "chunkSendTasks", new LongOpenHashSet());
+        setField(level, "chunkSendQueues", ChunkQueueFixture.create(new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>(), new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>(), new LongOpenHashSet()));
+        setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         doReturn(chunk).when(level).getChunk(5, 9, false);
         return level;
     }
