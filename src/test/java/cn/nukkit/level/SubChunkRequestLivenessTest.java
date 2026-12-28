@@ -57,11 +57,14 @@ class SubChunkRequestLivenessTest {
         long index = Level.chunkHash(2, 3);
         ChunkSendQueue.Column column = queue.enqueue(index);
         column.add(player, 0, true, false);
-        assertFalse(column.hasDemand());
+        assertFalse(column.pruneCancelledRequests());
         assertFalse(column.discard);
         when(other.hasPendingSubChunkRequest(index)).thenReturn(true);
         queue.enqueue(index).add(other, 0, true, false);
-        assertTrue(column.hasDemand());
+        column.add(player, 0, true, false);
+        assertTrue(column.pruneCancelledRequests());
+        assertEquals(1, column.sub.size());
+        assertTrue(column.sub.containsKey(2));
         assertFalse(queue.start().discard);
         queue.invalidate();
         assertTrue(column.discard);

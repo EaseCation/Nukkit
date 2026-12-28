@@ -29,6 +29,27 @@ class LevelDbChunkHeightMapTest {
     }
 
     @Test
+    void replacingSectionRecomputesHeightAndPreservesBordersFromOtherSections() {
+        HeightRange range = HeightRange.blockY(-64, 320);
+        LevelDbChunk source = createChunk(range);
+        LevelDbChunk target = createChunk(range);
+        setSectionBlock(source, 0, 1, 64, 2, Block.STONE);
+        setSectionBlock(source, 0, 3, 64, 4, Block.BORDER_BLOCK);
+        setSectionBlock(source, 0, 5, 64, 6, Block.BORDER_BLOCK);
+        setSectionBlock(target, 0, 1, -9, 2, Block.STONE);
+        setSectionBlock(target, 0, 5, 7, 6, Block.BORDER_BLOCK);
+
+        assertTrue(target.setSection(5, source.getSection(4)));
+        assertEquals(81, target.getHeightMap(1, 2));
+        assertTrue(target.hasBorder(3, 4));
+        assertTrue(target.setSection(5, source.getSection(0)));
+        assertEquals(-8, target.getHeightMap(1, 2));
+        assertFalse(target.hasBorder(3, 4));
+        assertTrue(target.hasBorder(5, 6));
+        assertEquals(65, source.getHeightMap(1, 2));
+    }
+
+    @Test
     void recalculateHeightMapMatchesIndependentExpectationsAcrossStandardHeightRange() {
         HeightRange range = HeightRange.blockY(0, 256);
         LevelDbChunk chunk = createChunk(range);

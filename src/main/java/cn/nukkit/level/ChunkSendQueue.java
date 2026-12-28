@@ -15,6 +15,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import javax.annotation.Nullable;
 import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.Set;
 
 /**
@@ -131,17 +132,19 @@ final class ChunkSendQueue {
         Int2ObjectMap<Waiter> full = Int2ObjectMaps.emptyMap();
         Int2ObjectMap<Waiter> sub = Int2ObjectMaps.emptyMap();
 
-        // 空列也可能是静态预热。只有纯子区块请求需要向接入层核对是否仍有需求。
-        boolean hasDemand() {
-            if (!full.isEmpty() || sub.isEmpty()) {
+        // 提交前清除已取消的子请求，避免它们参与协议版本选择。空列可能是静态预热。
+        boolean pruneCancelledRequests() {
+            if (sub.isEmpty()) {
                 return true;
             }
-            for (Waiter waiter : sub.values()) {
-                if (waiter.current() && waiter.player.hasPendingSubChunkRequest(index)) {
-                    return true;
+            Iterator<Int2ObjectMap.Entry<Waiter>> iterator = Int2ObjectMaps.fastIterator(sub);
+            while (iterator.hasNext()) {
+                Waiter waiter = iterator.next().getValue();
+                if (!waiter.current() || !waiter.player.hasPendingSubChunkRequest(index)) {
+                    iterator.remove();
                 }
             }
-            return false;
+            return !full.isEmpty() || !sub.isEmpty();
         }
 
         boolean hasRefresh() {
@@ -170,7 +173,7 @@ final class ChunkSendQueue {
             int id = player.getLoaderId();
             Waiter waiter = waiters.get(id);
             if (waiter == null || waiter.player != player || !waiter.current()) {
-                waiter = new Waiter(player, refresh);
+                waiter = new Waiter(player, refresh, started && rebuilt);
                 waiters.put(id, waiter);
             }
             waiter.dimensions.add(dimension);
@@ -204,13 +207,16 @@ final class ChunkSendQueue {
         final Player player;
         final IntSet dimensions = new IntArraySet(1);
         final boolean refresh;
+        // 中途加入者缺少重建开始以来的部分更新，不能用增量追平过期快照。
+        final boolean joinedDuringRebuild;
         private final int epoch;
         @Nullable
         private Int2ObjectMap<SectionChanges> changes;
 
-        Waiter(Player player, boolean refresh) {
+        Waiter(Player player, boolean refresh, boolean joinedDuringRebuild) {
             this.player = player;
             this.refresh = refresh;
+            this.joinedDuringRebuild = joinedDuringRebuild;
             this.epoch = player.getChunkStreamEpoch();
         }
 

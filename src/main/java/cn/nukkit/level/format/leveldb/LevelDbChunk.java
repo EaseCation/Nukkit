@@ -589,6 +589,27 @@ public class LevelDbChunk extends BaseChunk {
         this.setChanged();
     }
 
+    private boolean containsBorder(int x, int z) {
+        HeightRange range = getHeightRange();
+        for (int y = range.getMinChunkY(); y < range.getMaxChunkY(); y++) {
+            if (containsBorder(getSection(y), x, z)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsBorder(ChunkSection section, int x, int z) {
+        if (!section.isEmpty(true)) {
+            for (int y = 0; y < 16; y++) {
+                if (section.getBlockId(0, x, y, z) == Block.BORDER_BLOCK) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     protected void onSubChunkBlockChanged(LevelDbSubChunk subChunk, int layer, int x, int y, int z, int previousId, int newId) {
         assert previousId != newId;
 
@@ -609,24 +630,7 @@ public class LevelDbChunk extends BaseChunk {
         if (newBlockId == Block.BORDER_BLOCK) {
             setBorder(x, z, true);
         } else if (previousBlockId == Block.BORDER_BLOCK && hasBorder(x, z)) {
-            boolean border = false;
-            HeightRange heightRange = getHeightRange();
-            BORDER:
-            for (int chunkY = heightRange.getMaxChunkY() - 1; chunkY >= heightRange.getMinChunkY(); chunkY--) {
-                ChunkSection section = this.sections[Level.subChunkYtoIndex(chunkY)];
-                if (section.isEmpty(true)) {
-                    continue;
-                }
-                for (int localY = 15; localY >= 0; localY--) {
-                    if (section.getBlockId(0, x, localY, z) == Block.BORDER_BLOCK) {
-                        border = true;
-                        break BORDER;
-                    }
-                }
-            }
-            if (!border) {
-                setBorder(x, z, false);
-            }
+            setBorder(x, z, containsBorder(x, z));
         }
 
         boolean lightBlocking = Block.lightBlocking[newBlockId];
@@ -802,7 +806,19 @@ public class LevelDbChunk extends BaseChunk {
         } else {
             return false;
         }
+        ChunkSection previous = getSection(chunkY);
         setInternalSection(chunkY, replacement);
+        // 整段替换绕过逐方块通知，仅在这个入口重建派生数据。
+        recalculateHeightMap();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                if (containsBorder(replacement, x, z)) {
+                    setBorder(x, z, true);
+                } else if (hasBorder(x, z) && containsBorder(previous, x, z)) {
+                    setBorder(x, z, containsBorder(x, z));
+                }
+            }
+        }
         return true;
     }
 

@@ -4546,13 +4546,13 @@ public class Level implements ChunkManager, Metadatable {
             long index = column.index;
             int x = getHashX(index);
             int z = getHashZ(index);
-            if ((view != null || viewMetrics != null) && !column.hasDemand()) {
+            if ((view != null || viewMetrics != null) && !column.pruneCancelledRequests()) {
                 queue.finish(index);
                 continue;
             }
             if (column.discard) {
                 queue.finish(index);
-                settleColumn(view, column, null, null);
+                settleColumn(view, column, null, null, false);
                 continue;
             }
             ChunkCachedData data;
@@ -4580,7 +4580,7 @@ public class Level implements ChunkManager, Metadatable {
                 log.error("Failed to start chunk network serialization: [{},{}] {}", x, z, getFolderName(), e);
                 continue;
             }
-            settleColumn(view, column, data, null);
+            settleColumn(view, column, data, null, false);
         }
     }
 
@@ -4611,7 +4611,7 @@ public class Level implements ChunkManager, Metadatable {
             return;
         }
         if (queue.finish(index) != null) {
-            settleColumn(view, column, null, null);
+            settleColumn(view, column, null, null, false);
         }
     }
 
@@ -4636,7 +4636,7 @@ public class Level implements ChunkManager, Metadatable {
         }
         if (column != null && column.discard) {
             if (queue.finish(index) != null) {
-                settleColumn(view, column, null, null);
+                settleColumn(view, column, null, null, false);
             }
             return;
         }
@@ -4678,7 +4678,7 @@ public class Level implements ChunkManager, Metadatable {
             RawChunkPayload raw = cachedData.getPacketCache() == null
                     ? new RawChunkPayload(fullChunkPayloads, subRequestModeFullChunkPayload,
                     subRequestModeFullChunkPayloadLegacy, subChunkPayloads) : null;
-            settleColumn(view, column, cachedData, raw);
+            settleColumn(view, column, cachedData, raw, !current);
         }
     }
 
@@ -4690,8 +4690,7 @@ public class Level implements ChunkManager, Metadatable {
      * 统一结算排队命中、编码成功、失败和作废的等待者。调用时该列已从队列摘除。
      */
     private void settleColumn(@Nullable ChunkView view, ChunkSendQueue.Column column,
-                              @Nullable ChunkCachedData data, @Nullable RawChunkPayload raw) {
-        boolean retry = data == null && column.discard;
+                              @Nullable ChunkCachedData data, @Nullable RawChunkPayload raw, boolean stale) {
         long index = column.index;
         int x = getHashX(index);
         int z = getHashZ(index);
@@ -4704,7 +4703,7 @@ public class Level implements ChunkManager, Metadatable {
             }
             boolean refresh = waiter.refresh && player.usedChunks.get(index);
             StaticVersion version = player.getBlockVersion();
-            if (retry) {
+            if (column.discard || stale && waiter.joinedDuringRebuild) {
                 forEachCurrentChunkDimension(player, waiter.dimensions, d -> enqueueChunk(x, z, player, d, refresh));
                 continue;
             }
@@ -4751,7 +4750,11 @@ public class Level implements ChunkManager, Metadatable {
             }
             StaticVersion version = player.getBlockVersion();
             forEachCurrentChunkDimension(player, waiter.dimensions, dimension -> {
-                if ((data == null && !retry) || version == null) {
+                if (column.discard || stale && waiter.joinedDuringRebuild) {
+                    if (!requestSubChunks(x, z, player, dimension)) {
+                        player.onSubChunkRequestFail(dimension, x, z);
+                    }
+                } else if (data == null || version == null) {
                     player.onSubChunkRequestFail(dimension, x, z);
                 } else if (packets != null && packets.hasRequested(version)) {
                     player.sendSubChunks(dimension, x, z, data.getSubChunkCount(), data, data.getHeightMapType(), data.getHeightMapData());

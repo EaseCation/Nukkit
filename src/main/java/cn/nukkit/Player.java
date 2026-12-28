@@ -1127,6 +1127,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, DataPacket packet) {
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
         if (!this.connected) {
             return;
@@ -1136,7 +1137,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.chunkLoadCount++;
 
         this.dataPacket(packet);
-        if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+        if (!isChunkSendCurrent(epoch, chunkContext)) return;
 
         if (!this.spawnChunkBlockEntities(x, z, chunkContext)) return;
 
@@ -1144,13 +1145,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             for (Entity entity : new ObjectArrayList<>(this.level.getChunkEntities(x, z).values())) {
                 if (this != entity && !entity.closed && entity.isAlive() && entity.isWithinEntityViewDistance(this)) {
                     entity.spawnTo(this);
-                    if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                    if (!isChunkSendCurrent(epoch, chunkContext)) return;
                 }
             }
         }
     }
 
     public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, byte[] payload, byte[] subModePayload) {
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
         if (!this.connected) {
             return;
@@ -1164,7 +1166,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         pk.chunkZ = z;
         pk.data = payload;
         this.dataPacket(pk);
-        if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+        if (!isChunkSendCurrent(epoch, chunkContext)) return;
 
         if (!this.spawnChunkBlockEntities(x, z, chunkContext)) return;
 
@@ -1172,7 +1174,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             for (Entity entity : new ObjectArrayList<>(this.level.getChunkEntities(x, z).values())) {
                 if (this != entity && !entity.closed && entity.isAlive() && entity.isWithinEntityViewDistance(this)) {
                     entity.spawnTo(this);
-                    if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                    if (!isChunkSendCurrent(epoch, chunkContext)) return;
                 }
             }
         }
@@ -1193,14 +1195,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return 发送上下文是否仍然有效，为 false 时调用方应立即结束本次区块发送
      */
     protected boolean spawnChunkBlockEntities(int chunkX, int chunkZ, @Nullable ChunkSendContext chunkContext) {
-        for (BlockEntity blockEntity : this.level.getChunkBlockEntities(chunkX, chunkZ).values()) {
-            if (!(blockEntity instanceof BlockEntitySpawnable spawnable)) {
-                continue;
-            }
-            spawnable.spawnTo(this);
-            if (chunkContext != null && !chunkContext.isCurrent(this)) return false;
-        }
-        return true;
+        return spawnBlockEntities(chunkX, chunkZ, null, chunkContext);
     }
 
     /**
@@ -1210,12 +1205,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return 发送上下文是否仍然有效
      */
     protected boolean spawnSubChunkBlockEntities(int chunkX, int chunkZ, IntSet subChunkYs, @Nullable ChunkSendContext chunkContext) {
+        return spawnBlockEntities(chunkX, chunkZ, subChunkYs, chunkContext);
+    }
+
+    private boolean spawnBlockEntities(int chunkX, int chunkZ, @Nullable IntSet subChunkYs, @Nullable ChunkSendContext chunkContext) {
+        int epoch = getChunkStreamEpoch();
         for (BlockEntity blockEntity : this.level.getChunkBlockEntities(chunkX, chunkZ).values()) {
-            if (!(blockEntity instanceof BlockEntitySpawnable spawnable) || !subChunkYs.contains(blockEntity.getSubChunkY())) {
+            if (!(blockEntity instanceof BlockEntitySpawnable spawnable)
+                    || subChunkYs != null && !subChunkYs.contains(blockEntity.getSubChunkY())) {
                 continue;
             }
             spawnable.spawnTo(this);
-            if (chunkContext != null && !chunkContext.isCurrent(this)) return false;
+            if (!isChunkSendCurrent(epoch, chunkContext)) return false;
         }
         return true;
     }
@@ -1590,6 +1591,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return null;
         }
         return new ChunkSendContext(this.level, this.getDummyDimension(), this.isAcceptingInputPackets(), chunkStreamEpoch);
+    }
+
+    // 未使用主线程输入时没有上下文对象，仍须在发包回调重置区块流后停止补发。
+    protected final boolean isChunkSendCurrent(int epoch, @Nullable ChunkSendContext context) {
+        return epoch == chunkStreamEpoch && (context == null || context.isCurrent(this));
     }
 
     @Nullable
