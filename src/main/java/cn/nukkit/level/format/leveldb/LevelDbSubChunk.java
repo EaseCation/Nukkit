@@ -488,8 +488,6 @@ public class LevelDbSubChunk implements ChunkSection {
 
             for (int i = 0; i < layers; i++) {
                 if (!this.hasLayerUnsafe(i)) {
-//                    EMPTY_STORAGE.writeTo(stream, (id) -> getStaticBlockPalette(version)
-//                            .getOrCreateRuntimeId0(id >> Block.BLOCK_META_BITS, id & Block.BLOCK_META_MASK));
                     PalettedSubChunkStorage.ofBlock(BitArrayVersion.V1, palette.getOrCreateRuntimeId0(Block.AIR, 0))
                             .writeTo(stream);
                     continue;
@@ -497,18 +495,18 @@ public class LevelDbSubChunk implements ChunkSection {
 
                 if (view == null) {
                     this.storages[i].writeTo(stream, (id) -> palette
-                            .getOrCreateRuntimeId0(id >> Block.BLOCK_META_BITS, id & Block.BLOCK_META_MASK));
+                            .getOrCreateRuntimeId0(Block.getIdFromFullId(id), Block.getDamageFromFullId(id)));
                 } else {
                     this.storages[i].writeTo(stream, (id) -> {
                         int fullId = view.remap(id);
                         if (fullId != id) {
                             try {
-                                return palette.getOrCreateRuntimeId0(fullId >> Block.BLOCK_META_BITS, fullId & Block.BLOCK_META_MASK);
+                                return palette.getOrCreateRuntimeId0(Block.getIdFromFullId(fullId), Block.getDamageFromFullId(fullId));
                             } catch (NoSuchElementException e) {
                                 // 视图目标在该协议版本中不存在，退回原方块，避免整个区块序列化失败
                             }
                         }
-                        return palette.getOrCreateRuntimeId0(id >> Block.BLOCK_META_BITS, id & Block.BLOCK_META_MASK);
+                        return palette.getOrCreateRuntimeId0(Block.getIdFromFullId(id), Block.getDamageFromFullId(id));
                     });
                 }
             }

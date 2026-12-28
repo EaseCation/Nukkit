@@ -8621,7 +8621,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (packet instanceof UpdateBlockPacket update) {
             ChunkView view = getChunkView(Level.chunkHash(update.x >> 4, update.z >> 4));
             if (view != null) {
-                int source = update.blockId << Block.BLOCK_META_BITS | update.blockData;
+                int source = Block.getFullId(update.blockId, update.blockData);
                 int target = view.remapUpdate(update.x, update.y, update.z, update.dataLayer, source);
                 if (target != source) {
                     UpdateBlockPacket mapped = new UpdateBlockPacket();
@@ -8630,8 +8630,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     mapped.z = update.z;
                     mapped.flags = update.flags;
                     mapped.dataLayer = update.dataLayer;
-                    mapped.blockId = target >> Block.BLOCK_META_BITS;
-                    mapped.blockData = target & Block.BLOCK_META_MASK;
+                    mapped.blockId = Block.getIdFromFullId(target);
+                    mapped.blockData = Block.getDamageFromFullId(target);
                     return mapped;
                 }
             }

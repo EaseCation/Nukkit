@@ -40,7 +40,7 @@ public final class MappedBlockView implements BlockView {
         if (target != UNMAPPED) {
             return target;
         }
-        target = blockIdRemap.get(fullId >> Block.BLOCK_META_BITS);
+        target = blockIdRemap.get(Block.getIdFromFullId(fullId));
         return target != UNMAPPED ? target : fullId;
     }
 
@@ -98,9 +98,9 @@ public final class MappedBlockView implements BlockView {
             if (stateTargets.containsKey(sourceFullId)) {
                 return BlockRemapResult.DUPLICATE_SOURCE;
             }
-            int blockId = sourceFullId >> Block.BLOCK_META_BITS;
+            int blockId = Block.getIdFromFullId(sourceFullId);
             BlockRemapResult result = checkSource(blockId);
-            if (result.isAdded() && !BlockView.isValidState(blockId, sourceFullId & Block.BLOCK_META_MASK)) {
+            if (result.isAdded() && !BlockView.isValidState(blockId, Block.getDamageFromFullId(sourceFullId))) {
                 result = BlockRemapResult.UNKNOWN_SOURCE;
             }
             if (result.isAdded()) {
@@ -136,8 +136,8 @@ public final class MappedBlockView implements BlockView {
         }
 
         private static BlockRemapResult probeTarget(int target) {
-            int id = target >> Block.BLOCK_META_BITS;
-            int meta = target & Block.BLOCK_META_MASK;
+            int id = Block.getIdFromFullId(target);
+            int meta = Block.getDamageFromFullId(target);
             if (id < 0 || id >= Block.BLOCK_ID_COUNT || Blocks.getBlockNameById(id) == null || !BlockView.isValidState(id, meta)) {
                 return BlockRemapResult.UNKNOWN_TARGET;
             }

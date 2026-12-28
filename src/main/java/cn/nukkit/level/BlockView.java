@@ -33,7 +33,7 @@ public interface BlockView extends ChunkView {
     }
 
     /**
-     * @param fullId 完整方块 ID（id << {@link Block#BLOCK_META_BITS} | meta）
+     * @param fullId 完整方块 ID（{@link Block#getFullId(int, int)}）
      * @return 替换后的完整方块 ID；不替换时原样返回
      */
     int remap(int fullId);
@@ -74,8 +74,8 @@ public interface BlockView extends ChunkView {
      * 只应在构建视图时调用，不要在序列化等热点路径中使用。
      */
     static boolean isSupportedTarget(int fullId) {
-        int id = fullId >> Block.BLOCK_META_BITS;
-        int meta = fullId & Block.BLOCK_META_MASK;
+        int id = Block.getIdFromFullId(fullId);
+        int meta = Block.getDamageFromFullId(fullId);
         if (id < 0 || id >= Block.BLOCK_ID_COUNT || Blocks.getBlockNameById(id) == null) {
             return false;
         }

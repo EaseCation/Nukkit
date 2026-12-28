@@ -118,9 +118,9 @@ public class BlockStorage {
             int id = blockIds[i] & 0xff;
             int meta = blockData.get(i);
             if (view != null) {
-                int fullId = view.remap(id << Block.BLOCK_META_BITS | meta);
-                id = fullId >> Block.BLOCK_META_BITS;
-                meta = fullId & Block.BLOCK_META_MASK;
+                int fullId = view.remap(Block.getFullId(id, meta));
+                id = Block.getIdFromFullId(fullId);
+                meta = Block.getDamageFromFullId(fullId);
             }
 
             int runtimeId;
@@ -179,7 +179,7 @@ public class BlockStorage {
             if (blockId == Block.AIR) {
                 ++airCount;
             }
-            storage.set(i, blockId << Block.BLOCK_META_BITS | blockData.get(i));
+            storage.set(i, Block.getFullId(blockId, blockData.get(i)));
         }
         storage.writeToCache(stream, view);
         return airCount == SECTION_SIZE;
