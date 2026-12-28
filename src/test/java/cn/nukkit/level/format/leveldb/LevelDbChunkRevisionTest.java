@@ -65,6 +65,20 @@ class LevelDbChunkRevisionTest {
     }
 
     @Test
+    void replacingSectionOnCloneLeavesOriginalBorderAndRevisionAlone() {
+        LevelDbChunk original = new LevelDbChunk(null, 0, 0);
+        LevelDbChunk copy = (LevelDbChunk) original.clone();
+        LevelDbChunk source = new LevelDbChunk(null, 1, 0);
+        source.getSection(4).setBlock(0, 3, 0, 4, BlockID.BORDER_BLOCK, 0);
+        long revision = original.getNetworkRevision();
+
+        assertTrue(copy.setSection(4, source.getSection(4)));
+        assertTrue(copy.hasBorder(3, 4));
+        assertFalse(original.hasBorder(3, 4));
+        assertEquals(revision, original.getNetworkRevision());
+    }
+
+    @Test
     void latePublicationCannotReviveAnOldRevision() {
         LevelDbChunk chunk = new LevelDbChunk(null, 0, 0);
         ChunkView view = section -> null;

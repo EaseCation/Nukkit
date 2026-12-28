@@ -4380,7 +4380,11 @@ public class Level implements ChunkManager, Metadatable {
         if (data == null || data.getPacketCache() == null) {
             return false;
         }
-        DataPacket packet = selectChunkPacket(player, data.getPacketCache());
+        StaticVersion version = player.getBlockVersion();
+        if (version != null && !data.getPacketCache().hasRequested(version)) {
+            return false;
+        }
+        DataPacket packet = selectChunkPacket(player, data.getPacketCache(), version);
         if (packet == null) {
             return false;
         }
@@ -4390,11 +4394,8 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     @Nullable
-    private static DataPacket selectChunkPacket(Player player, ChunkPacketCache packets) {
-        StaticVersion version = player.getBlockVersion();
-        if (version != null && !packets.hasRequested(version)) {
-            return null;
-        }
+    private static DataPacket selectChunkPacket(Player player, ChunkPacketCache packets, @Nullable StaticVersion version) {
+        // 编码中途才加入的协议也可使用通用列头。实际方块数据仍按协议版本取包。
         int protocol = player.getProtocol();
         if (player.isSubChunkRequestAvailable()) {
             if (protocol >= 748) {
@@ -4714,7 +4715,7 @@ public class Level implements ChunkManager, Metadatable {
                 clearPendingChunkIfUndelivered(index, x, z, player, false);
                 continue;
             }
-            DataPacket packet = packets == null ? null : selectChunkPacket(player, packets);
+            DataPacket packet = packets == null ? null : selectChunkPacket(player, packets, version);
             byte[] payload = raw == null || version == null ? null : raw.full().get(version);
             boolean delivered = forEachCurrentChunkDimension(player, waiter.dimensions, dimension -> {
                 if (packet != null) {

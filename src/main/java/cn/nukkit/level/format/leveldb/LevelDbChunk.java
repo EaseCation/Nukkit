@@ -836,6 +836,7 @@ public class LevelDbChunk extends BaseChunk {
     @Override
     public BaseChunk clone() {
         LevelDbChunk chunk = (LevelDbChunk) super.clone();
+        chunk.borders = this.borders.clone();
 
         if (this.heightmap != null) {
             chunk.heightmap = this.heightmap.clone();

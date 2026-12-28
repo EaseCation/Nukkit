@@ -189,13 +189,14 @@ final class ChunkSendQueue {
         }
 
         boolean coveredBy(ChunkPacketCache cache) {
+            // 只在缺少版本时核对等待者。迟到的真实子区块请求不以整列加载关系为前提。
             for (Waiter waiter : full.values()) {
-                if (!waiter.coveredBy(cache)) {
+                if (waiter.needsEncoding(cache) && waiter.player.usedChunks.containsKey(index)) {
                     return false;
                 }
             }
             for (Waiter waiter : sub.values()) {
-                if (!waiter.coveredBy(cache)) {
+                if (waiter.needsEncoding(cache)) {
                     return false;
                 }
             }
@@ -252,9 +253,9 @@ final class ChunkSendQueue {
             }
         }
 
-        private boolean coveredBy(ChunkPacketCache cache) {
+        private boolean needsEncoding(ChunkPacketCache cache) {
             StaticVersion version = player.getBlockVersion();
-            return version == null || cache.hasRequested(version);
+            return version != null && !cache.hasRequested(version) && current() && player.isConnected();
         }
     }
 
