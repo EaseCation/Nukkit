@@ -1588,15 +1588,14 @@ public class Level implements ChunkManager, Metadatable {
         }
     }
 
-    private void recordEncodingChange(long index, int x, int y, int z) {
+    @Nullable
+    private ChunkSendQueue.Waiter trackingUpdates(long index, Player player) {
         if (viewMetrics == null || !server.isPrimaryThread()) {
-            return;
+            return null;
         }
-        int position = localBlockHash(x, y, z);
-        chunkSendQueue.recordChange(index, position);
-        for (ChunkSendQueue queue : viewChunkSendQueues.values()) {
-            queue.recordChange(index, position);
-        }
+        ChunkView view = player.getChunkView(index);
+        ChunkSendQueue queue = view == null ? chunkSendQueue : viewChunkSendQueues.get(view);
+        return queue == null ? null : queue.tracking(index, player);
     }
 
     private void sendChangedBlocks() {
@@ -1638,9 +1637,8 @@ public class Level implements ChunkManager, Metadatable {
                         int x = chunkBlockX | (localPos >> 8);
                         int y = chunkBlockY | (localPos & 0xf);
                         int z = chunkBlockZ | ((localPos >> 4) & 0xf);
-                        recordEncodingChange(chunkIndex, x, y, z);
-                        layer0[index] = BlockChangeEntry.create(x, y, z, getFullBlock(0, x, y, z), UpdateBlockPacket.FLAG_ALL_PRIORITY);
-                        layer1[index] = BlockChangeEntry.create(x, y, z, getFullBlock(1, x, y, z), UpdateBlockPacket.FLAG_ALL_PRIORITY);
+                        layer0[index] = BlockChangeEntry.create(x, y, z, getNetworkFullId(0, x, y, z), UpdateBlockPacket.FLAG_ALL_PRIORITY);
+                        layer1[index] = BlockChangeEntry.create(x, y, z, getNetworkFullId(1, x, y, z), UpdateBlockPacket.FLAG_ALL_PRIORITY);
                         index++;
                     }
 
@@ -1651,7 +1649,13 @@ public class Level implements ChunkManager, Metadatable {
                     packet.layer0 = layer0;
                     packet.layer1 = layer1;
                     for (Player player : players) {
-//                        player.updateSubChunkBlocks(chunkBlockX, chunkBlockY, chunkBlockZ, layer0, layer1);
+                        ChunkSendQueue.Waiter waiter = trackingUpdates(chunkIndex, player);
+                        if (waiter != null) {
+                            for (int i = 0; i < count; i++) {
+                                waiter.remember(0, layer0[i]);
+                                waiter.remember(1, layer1[i]);
+                            }
+                        }
                         player.dataPacket(packet);
                     }
                 }
@@ -1805,9 +1809,9 @@ public class Level implements ChunkManager, Metadatable {
                 id = block.getId();
                 data = block.getDamage();
             } else {
-                int fullBlock = this.getFullBlock(layer, x, y, z);
-                id = fullBlock >> Block.BLOCK_META_BITS;
-                data = fullBlock & Block.BLOCK_META_MASK;
+                int fullBlock = getNetworkFullId(layer, x, y, z);
+                id = Block.getIdFromFullId(fullBlock);
+                data = Block.getDamageFromFullId(fullBlock);
             }
 
             UpdateBlockPacket updateBlockPacket = new UpdateBlockPacket();
@@ -1819,6 +1823,10 @@ public class Level implements ChunkManager, Metadatable {
             updateBlockPacket.blockData = data;
             updateBlockPacket.dataLayer = layer;
             for (Player player : target) {
+                ChunkSendQueue.Waiter waiter = trackingUpdates(chunkHash(x >> 4, z >> 4), player);
+                if (waiter != null) {
+                    waiter.remember(layer, BlockChangeEntry.create(x, y, z, Block.getFullId(id, data), flags));
+                }
                 player.dataPacket(updateBlockPacket);
             }
         }
@@ -2534,6 +2542,15 @@ public class Level implements ChunkManager, Metadatable {
         sendDifficulty(players.values().toArray(new Player[0]));
     }
 
+    private int getNetworkFullId(int layer, int x, int y, int z) {
+        FullChunk chunk = getChunk(x >> 4, z >> 4, false);
+        if (chunk == null) {
+            return Block.AIR;
+        }
+        return viewMetrics == null ? chunk.getFullBlock(layer, x & 15, y, z & 15)
+                : chunk.getNetworkFullId(layer, x & 15, y, z & 15);
+    }
+
     public int getFullBlock(int layer, int x, int y, int z) {
         FullChunk chunk = this.getChunk(x >> 4, z >> 4, false);
         return chunk == null ? 0 : chunk.getFullBlock(layer, x & 0x0f, y, z & 0x0f);
@@ -2944,7 +2961,6 @@ public class Level implements ChunkManager, Metadatable {
         int cz = z >> 4;
         long index = Level.chunkHash(cx, cz);
         if (direct) {
-            recordEncodingChange(index, x, y, z);
             if (sends == null || sends.length == 0) {
                 this.sendBlocks(this.getChunkPlayers(cx, cz).values().toArray(new Player[0]), new Block[]{block}, UpdateBlockPacket.FLAG_ALL_PRIORITY, layer);
             } else {
@@ -4400,7 +4416,7 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private void finishColumnSend(Player player, int dimension, int x, int z, ChunkCachedData data, boolean refresh) {
-        if ((refresh || viewMetrics != null) && player.getLevel() == this && player.isConnected()
+        if ((refresh || viewMetrics != null || player.hasChunkViewHistory()) && player.getLevel() == this && player.isConnected()
                 && isCurrentChunkDimension(player, dimension)) {
             player.finishChunkViewSend(x, z, data.getSubChunkCount(), refresh);
         }
@@ -4531,28 +4547,32 @@ public class Level implements ChunkManager, Metadatable {
                 settleColumn(view, column, null, null);
                 continue;
             }
-            ChunkCachedData data = resolveCachedChunkData(getChunk(x, z), index, view);
-            ChunkPacketCache packets = data == null ? null : data.getPacketCache();
-            if (packets != null && column.coveredBy(packets)
-                    && (view != null || !needsSharedStaticPrewarm(index, packets))) {
-                queue.finish(index);
-                settleColumn(view, column, data, null);
-                continue;
-            }
+            ChunkCachedData data;
             try {
-                AsyncTask<?> task = provider == null ? null : view == null
-                        ? provider.requestChunkTask(x, z) : provider.requestChunkTask(x, z, view);
-                if (task != null) {
-                    if (view != null && viewMetrics != null) {
-                        viewMetrics.builds++;
+                data = resolveCachedChunkData(getChunk(x, z), index, view);
+                ChunkPacketCache packets = data == null ? null : data.getPacketCache();
+                if (packets != null && column.coveredBy(packets)
+                        && (view != null || !needsSharedStaticPrewarm(index, packets))) {
+                    queue.finish(index);
+                } else {
+                    AsyncTask<?> task = provider == null ? null : view == null
+                            ? provider.requestChunkTask(x, z) : provider.requestChunkTask(x, z, view);
+                    if (task != null) {
+                        if (view != null && viewMetrics != null) {
+                            viewMetrics.builds++;
+                        }
+                        server.getScheduler().scheduleAsyncTask(null, task);
+                        continue;
                     }
-                    server.getScheduler().scheduleAsyncTask(null, task);
+                    chunkRequestFailureCallback(x, z, view);
                     continue;
                 }
             } catch (RuntimeException e) {
+                chunkRequestFailureCallback(x, z, view);
                 log.error("Failed to start chunk network serialization: [{},{}] {}", x, z, getFolderName(), e);
+                continue;
             }
-            chunkRequestFailureCallback(x, z, view);
+            settleColumn(view, column, data, null);
         }
     }
 
@@ -4579,7 +4599,7 @@ public class Level implements ChunkManager, Metadatable {
         long index = chunkHash(x, z);
         ChunkSendQueue queue = view == null ? chunkSendQueue : viewChunkSendQueues.get(view);
         ChunkSendQueue.Column column = queue == null ? null : queue.get(index);
-        if (column == null || (column.hasRefresh() && queue.retry(column))) {
+        if (column == null || (column.hasRefresh() && queue.retry(column, ChunkSendQueue.Retry.FAILURE))) {
             return;
         }
         if (queue.finish(index) != null) {
@@ -4612,10 +4632,17 @@ public class Level implements ChunkManager, Metadatable {
             }
             return;
         }
-        BaseFullChunk chunk = provider == null ? null : getChunk(x, z, false);
+        BaseFullChunk chunk;
+        try {
+            chunk = provider == null ? null : getChunk(x, z, false);
+        } catch (RuntimeException e) {
+            chunkRequestFailureCallback(x, z, view);
+            log.error("Failed to read chunk after network serialization: [{},{}] {}", x, z, getFolderName(), e);
+            return;
+        }
         boolean current = chunk != null && chunk.getNetworkRevision() == networkRevision;
         // 热点列不能等到整个编码窗口内都没有变更才首发。只重建一次，随后追平期间已广播的方块。
-        if (!current && chunk != null && viewMetrics != null && column != null && queue.retry(column)) {
+        if (!current && chunk != null && viewMetrics != null && column != null && queue.retry(column, ChunkSendQueue.Retry.REVISION)) {
             return;
         }
         if (column != null && queue.finish(index) == null) {
@@ -4644,12 +4671,6 @@ public class Level implements ChunkManager, Metadatable {
                     ? new RawChunkPayload(fullChunkPayloads, subRequestModeFullChunkPayload,
                     subRequestModeFullChunkPayloadLegacy, subChunkPayloads) : null;
             settleColumn(view, column, cachedData, raw);
-            if (!current && column.changes != null) {
-                for (IntIterator it = column.changes.iterator(); it.hasNext();) {
-                    int pos = it.nextInt();
-                    addBlockChange(index, (x << 4) | localBlockX(pos), localBlockY(pos), (z << 4) | localBlockZ(pos));
-                }
-            }
         }
     }
 
@@ -4668,24 +4689,27 @@ public class Level implements ChunkManager, Metadatable {
         int z = getHashZ(index);
         ChunkPacketCache packets = data == null ? null : data.getPacketCache();
         for (ChunkSendQueue.Waiter waiter : column.full.values()) {
-            Player player = waiter.player();
+            Player player = waiter.player;
             if (!waiter.current() || !player.isConnected() || !player.usedChunks.containsKey(index)
-                    || rerouteChunkRequest(view, player, waiter.dimensions(), x, z, false)) {
+                    || rerouteChunkRequest(view, player, waiter.dimensions, x, z, false)) {
                 continue;
             }
-            boolean refresh = waiter.refresh() && player.usedChunks.get(index);
+            boolean refresh = waiter.refresh && player.usedChunks.get(index);
             StaticVersion version = player.getBlockVersion();
             if (retry) {
-                forEachCurrentChunkDimension(player, waiter.dimensions(), d -> enqueueChunk(x, z, player, d, refresh));
+                forEachCurrentChunkDimension(player, waiter.dimensions, d -> enqueueChunk(x, z, player, d, refresh));
                 continue;
             }
             if (data == null || (version == null && (raw != null || !player.isSubChunkRequestAvailable()))) {
+                if (refresh) {
+                    player.markChunkViewUndelivered(index);
+                }
                 clearPendingChunkIfUndelivered(index, x, z, player, false);
                 continue;
             }
             DataPacket packet = packets == null ? null : selectChunkPacket(player, packets);
             byte[] payload = raw == null || version == null ? null : raw.full().get(version);
-            boolean delivered = forEachCurrentChunkDimension(player, waiter.dimensions(), dimension -> {
+            boolean delivered = forEachCurrentChunkDimension(player, waiter.dimensions, dimension -> {
                 if (packet != null) {
                     sendCachedColumn(player, dimension, x, z, data, packet, refresh);
                 } else if (payload != null) {
@@ -4696,32 +4720,37 @@ public class Level implements ChunkManager, Metadatable {
                     enqueueChunk(x, z, player, dimension, refresh);
                 }
             });
+            if (delivered && (packet != null || payload != null)) {
+                waiter.replay(this, index);
+            }
             if (!delivered || packet != null || payload != null) {
                 clearPendingChunkIfUndelivered(index, x, z, player, true);
             }
         }
         for (ChunkSendQueue.Waiter waiter : column.sub.values()) {
-            Player player = waiter.player();
+            Player player = waiter.player;
             if (!waiter.current()) {
                 continue;
             }
             if (!player.isConnected()) {
                 if (data == null) {
-                    forEachCurrentChunkDimension(player, waiter.dimensions(), d -> player.onSubChunkRequestFail(d, x, z));
+                    forEachCurrentChunkDimension(player, waiter.dimensions, d -> player.onSubChunkRequestFail(d, x, z));
                 }
                 continue;
             }
-            if (rerouteChunkRequest(view, player, waiter.dimensions(), x, z, true)) {
+            if (rerouteChunkRequest(view, player, waiter.dimensions, x, z, true)) {
                 continue;
             }
             StaticVersion version = player.getBlockVersion();
-            forEachCurrentChunkDimension(player, waiter.dimensions(), dimension -> {
+            forEachCurrentChunkDimension(player, waiter.dimensions, dimension -> {
                 if ((data == null && !retry) || version == null) {
                     player.onSubChunkRequestFail(dimension, x, z);
                 } else if (packets != null && packets.hasRequested(version)) {
                     player.sendSubChunks(dimension, x, z, data.getSubChunkCount(), data, data.getHeightMapType(), data.getHeightMapData());
+                    waiter.replay(this, index);
                 } else if (raw != null && raw.sections().containsKey(version)) {
                     player.sendSubChunks(dimension, x, z, data.getSubChunkCount(), data, raw.sections(), data.getHeightMapType(), data.getHeightMapData());
+                    waiter.replay(this, index);
                 } else if (!requestSubChunks(x, z, player, dimension)) {
                     player.onSubChunkRequestFail(dimension, x, z);
                 }

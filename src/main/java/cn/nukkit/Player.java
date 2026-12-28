@@ -344,16 +344,21 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private int chunkStreamEpoch;
 
-    // 仅存最近卸载列的展示身份。弱引用避免历史记录持有已注销的插件视图。
+    // 选中视图用于编码，历史单独记录卸载前的展示和重试耗尽的列。
     private static final class ViewHistory {
         private static final WeakReference<ChunkView> ORIGINAL = new WeakReference<>(null);
         private static final WeakReference<ChunkView> UNKNOWN = new WeakReference<>(null);
         private final Long2ObjectSortedMap<WeakReference<ChunkView>> unloaded = new Long2ObjectLinkedOpenHashMap<>();
         private int limit;
+        private final LongSet failed = new LongOpenHashSet(1);
+
+        boolean isEmpty() {
+            return unloaded.isEmpty() && failed.isEmpty();
+        }
 
         void remember(long index, int loaded, @Nullable ChunkView view, boolean unsettled) {
             limit = Math.max(limit, loaded);
-            unloaded.put(index, unsettled ? UNKNOWN : view == null ? ORIGINAL : new WeakReference<>(view));
+            unloaded.put(index, failed.remove(index) || unsettled ? UNKNOWN : view == null ? ORIGINAL : new WeakReference<>(view));
             if (unloaded.size() > limit) {
                 unloaded.remove(unloaded.firstLongKey());
             }
@@ -1083,7 +1088,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long index = Level.chunkHash(x, z);
         if (this.usedChunks.containsKey(index)) {
             // 客户端可在服务端缩小视距后继续保留旧列。只记录坐标，不延长视图或世界的生命周期。
-            if (level == this.level && level.isChunkViewEnabled() && usedChunks.get(index) && isSubChunkRequestAvailable()) {
+            if (level == this.level && usedChunks.get(index) && isSubChunkRequestAvailable()
+                    && (level.isChunkViewEnabled() || hasUnconfirmedView(index) || isChunkViewRefreshPending(index)
+                    || hasFailedView(index))) {
                 if (viewHistory == null) {
                     viewHistory = new ViewHistory();
                 }
@@ -1285,10 +1292,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (entryList.size() + chunkLoadCount > spawnThreshold) {
             entryList.sort(Comparator.comparingInt(Map.Entry::getValue));
         }*/
+        int epoch = chunkStreamEpoch;
         LongList indexes = new LongArrayList(this.loadQueue.keySet());
         indexes.unstableSort(this.chunkComparator.snapshot());
 
         for (long index : indexes) {
+            if (epoch != chunkStreamEpoch || !connected || closed) {
+                return success;
+            }
             // 异步投递完成后，跨区块排序留下的旧队列项无需再次发送。
             if (this.usedChunks.get(index)) {
                 this.loadQueue.remove(index);
@@ -1332,6 +1343,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
             this.server.getPluginManager().callEvent(ev);
+            if (epoch != chunkStreamEpoch) {
+                return success;
+            }
             if (!ev.isCancelled() && this.connected && !this.closed && this.level == requestLevel) {
                 requestLevel.requestChunk(chunkX, chunkZ, this, getDummyDimension());
                 ++count;
@@ -1348,7 +1362,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         // 正常区块优先，视图刷新只使用剩余预算。
-        if (blockViewResendChunks != null && count < chunksPerTick) {
+        if (epoch == chunkStreamEpoch && connected && !closed && blockViewResendChunks != null && count < chunksPerTick) {
             resendBlockViewChunks(chunksPerTick - count);
         }
         return success;
@@ -8241,11 +8255,39 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void sendSubChunks(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, byte[] heightMapType, byte[][] heightMap) {
     }
 
-    /**
-     * 已发送列切换展示后，允许接入层补充仅重发列头无法刷新的区段。
-     */
     protected boolean hasUnconfirmedView(long index) {
         return false;
+    }
+
+    public final boolean hasChunkViewHistory() {
+        return viewHistory != null;
+    }
+
+    private boolean hasFailedView(long index) {
+        return viewHistory != null && viewHistory.failed.contains(index);
+    }
+
+    // 不在失败回调中无限重排。下一次应用相同配置或重新加载时仍需交付。
+    public final void markChunkViewUndelivered(long index) {
+        if (!usedChunks.get(index)) {
+            return;
+        }
+        if (viewHistory == null) {
+            viewHistory = new ViewHistory();
+        }
+        viewHistory.failed.add(index);
+    }
+
+    // 设置没有变更时，复用已有的限速队列，只重发上次未完成的列。
+    public final void retryUndeliveredChunkViews() {
+        if (viewHistory == null || level == null) {
+            return;
+        }
+        for (long index : viewHistory.failed) {
+            if (usedChunks.get(index) && !isChunkViewRefreshPending(index) && !level.hasPendingChunkRequest(index, this)) {
+                queueViewResend(index);
+            }
+        }
     }
 
     protected void onChunkViewRefresh(int x, int z, int subChunkCount) {
@@ -8263,8 +8305,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
         boolean returning = viewHistory != null && viewHistory.changed(index, getChunkView(index));
-        if (viewHistory != null && viewHistory.unloaded.isEmpty()) {
-            viewHistory = null;
+        if (viewHistory != null) {
+            returning |= viewHistory.failed.remove(index);
+            if (viewHistory.isEmpty()) {
+                viewHistory = null;
+            }
         }
         if (refresh || returning) {
             onChunkViewRefresh(x, z, count);
@@ -8595,9 +8640,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         long index = Level.chunkHash(x, z);
         ChunkView view = null;
         if (world.isChunkViewEnabled() && PlayerChunkViewEvent.getHandlers().getRegisteredListeners().length != 0) {
+            int epoch = chunkStreamEpoch;
             PlayerChunkViewEvent event = new PlayerChunkViewEvent(this, world, x, z);
             server.getPluginManager().callEvent(event);
-            if (world != level || !connected || closed || !world.isChunkViewEnabled() || !usedChunks.containsKey(index)) {
+            if (epoch != chunkStreamEpoch || world != level || !connected || closed
+                    || !world.isChunkViewEnabled() || !usedChunks.containsKey(index)) {
                 return null;
             }
             view = event.getView();
@@ -8616,6 +8663,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public void forgetChunkView(long index) {
         supersedeChunkView(index);
+        if (viewHistory != null) {
+            viewHistory.failed.remove(index);
+        }
         if (blockViewResendChunks != null) {
             blockViewResendChunks.remove(index);
         }
@@ -8651,7 +8701,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (level == null) {
             return;
         }
-        if (chunkViews == null && !level.isChunkViewEnabled()) {
+        if (chunkViews == null && !level.isChunkViewEnabled() && viewHistory == null) {
             return;
         }
         // 选择事件可同步卸载区块、换世界或断开，不能跨回调持有活动迭代器。
@@ -8666,7 +8716,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (epoch != chunkStreamEpoch || world != level || !connected) {
                 return;
             }
-            if (selected != previous && usedChunks.get(index)) {
+            if ((selected != previous || hasFailedView(index)) && usedChunks.get(index)) {
                 queueViewResend(index);
             }
         }

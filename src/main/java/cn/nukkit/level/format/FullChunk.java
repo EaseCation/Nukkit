@@ -45,6 +45,10 @@ public interface FullChunk extends Cloneable {
 
     int getFullBlock(int layer, int x, int y, int z);
 
+    default int getNetworkFullId(int layer, int x, int y, int z) {
+        return getFullBlock(layer, x, y, z);
+    }
+
     Block getAndSetBlock(int layer, int x, int y, int z, Block block);
 
     default boolean setFullBlockId(int layer, int x, int y, int z, int fullId) {

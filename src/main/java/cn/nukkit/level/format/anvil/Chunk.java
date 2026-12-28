@@ -52,6 +52,12 @@ public class Chunk extends BaseChunk {
     protected boolean terrainGenerated;
 
     @Override
+    public int getNetworkFullId(int layer, int x, int y, int z) {
+        return layer == 0 && y >= 0 && (y >> 4) < sections.length
+                ? getSection(y >> 4).getViewFullId(x, y & 15, z) : Block.AIR;
+    }
+
+    @Override
     public Chunk clone() {
         return (Chunk) super.clone();
     }

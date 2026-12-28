@@ -1,5 +1,8 @@
 package cn.nukkit.level;
 
+import cn.nukkit.block.Block;
+import cn.nukkit.network.protocol.UpdateSubChunkBlocksPacket;
+import cn.nukkit.network.protocol.types.BlockChangeEntry;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,25 +42,33 @@ class ChunkSendQueueTest {
     }
 
     @Test
-    void hotColumnRetriesOnceAndCollectsChangesOnlyDuringRetry() {
+    void versionAndFailureHaveIndependentFiniteBudgets() {
         ChunkSendQueue queue = new ChunkSendQueue();
         long key = Level.chunkHash(-1, 2);
         ChunkSendQueue.Column column = queue.enqueue(key);
-        int change = Level.localBlockHash(1, -20, 4);
+        for (ChunkSendQueue.Retry cause : ChunkSendQueue.Retry.values()) {
+            assertSame(column, queue.start());
+            assertTrue(queue.retry(column, cause));
+            assertFalse(queue.retry(column, cause));
+            assertEquals(1, queue.waitingCount());
+        }
         assertSame(column, queue.start());
-        queue.recordChange(key, change);
-        assertNull(column.changes);
-        assertTrue(queue.retry(column));
-        assertFalse(queue.retry(column));
-        assertEquals(1, queue.waitingCount());
-        assertSame(column, queue.start());
-        queue.recordChange(key, change);
-        queue.recordChange(key, change);
-        assertEquals(1, column.changes.size());
-        assertTrue(column.changes.contains(change));
-        assertFalse(queue.retry(column));
+        for (ChunkSendQueue.Retry cause : ChunkSendQueue.Retry.values()) {
+            assertFalse(queue.retry(column, cause));
+        }
         assertSame(column, queue.finish(key));
-        assertEquals(0, queue.size());
+    }
+
+    @Test
+    void replayKeepsOnlyTheLastValueOnTheSpecifiedLayer() {
+        ChunkSendQueue.SectionChanges changes = new ChunkSendQueue.SectionChanges();
+        changes.put(1, BlockChangeEntry.create(-1, -20, 34, Block.getFullId(Block.WATER, 0)));
+        changes.put(1, BlockChangeEntry.create(-1, -20, 34, Block.getFullId(Block.AIR, 0)));
+        UpdateSubChunkBlocksPacket packet = changes.packet(Level.chunkHash(-1, 2), -2);
+        assertEquals(0, packet.layer0.length);
+        assertEquals(1, packet.layer1.length);
+        assertEquals(Block.getFullId(Block.AIR, 0), packet.layer1[0].block());
+        assertEquals(-32, packet.subChunkBlockY);
     }
 
     @Test
@@ -66,10 +77,10 @@ class ChunkSendQueueTest {
         ChunkSendQueue.Column old = queue.enqueue(3);
         queue.start();
         queue.invalidate();
-        assertFalse(queue.retry(old));
+        assertFalse(queue.retry(old, ChunkSendQueue.Retry.REVISION));
         assertSame(old, queue.finish(3));
         ChunkSendQueue.Column next = queue.enqueue(3);
-        assertFalse(queue.retry(old));
+        assertFalse(queue.retry(old, ChunkSendQueue.Retry.REVISION));
         assertSame(next, queue.start());
         assertFalse(next.discard);
     }
