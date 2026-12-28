@@ -11,16 +11,11 @@ import cn.nukkit.level.format.generic.ChunkPacketCache;
 import cn.nukkit.level.format.generic.ChunkRequestTask;
 import cn.nukkit.scheduler.AsyncTask;
 import cn.nukkit.scheduler.ServerScheduler;
-import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -29,6 +24,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -56,20 +52,16 @@ class SubChunkRequestLivenessTest {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         LevelProvider provider = mock(LevelProvider.class);
         Player player = mock(Player.class);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
 
         setField(level, "provider", provider);
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "chunkSendQueue", chunkSendQueue.queue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(player.getLoaderId()).thenReturn(7);
         when(provider.getChunk(52, 29, false)).thenReturn(null);
 
         assertFalse(level.requestSubChunks(52, 29, player, 0));
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
-        assertTrue(chunkSendTasks.isEmpty());
     }
 
     @Test
@@ -87,10 +79,8 @@ class SubChunkRequestLivenessTest {
         Map<Long, BaseFullChunk> chunks = new ConcurrentHashMap<>();
         chunks.put(index, firstChunk);
 
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue);
 
         when(player.getLoaderId()).thenReturn(17);
         when(provider.getChunk(chunkX, chunkZ, false)).thenAnswer(invocation -> chunks.get(index));
@@ -102,9 +92,7 @@ class SubChunkRequestLivenessTest {
 
         invokeProcessChunkRequest(level);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(provider, times(1)).requestChunkTask(chunkX, chunkZ);
         verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
 
@@ -114,9 +102,7 @@ class SubChunkRequestLivenessTest {
 
         verify(provider, times(2)).requestChunkTask(chunkX, chunkZ);
         verify(player, times(2)).onSubChunkRequestFail(0, chunkX, chunkZ);
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
     }
 
     @Test
@@ -130,10 +116,8 @@ class SubChunkRequestLivenessTest {
         Player player = mock(Player.class);
         Server server = mock(Server.class);
         Map<Long, BaseFullChunk> chunks = new ConcurrentHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue);
 
         when(player.getLoaderId()).thenReturn(23);
         when(provider.getChunk(anyInt(), anyInt(), anyBoolean())).thenAnswer(invocation ->
@@ -152,9 +136,7 @@ class SubChunkRequestLivenessTest {
 
         invokeProcessChunkRequest(level);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(provider, times(requestedColumns)).requestChunkTask(anyInt(), anyInt());
         verify(player, times(requestedColumns)).onSubChunkRequestFail(eq(0), anyInt(), anyInt());
 
@@ -170,25 +152,21 @@ class SubChunkRequestLivenessTest {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         LevelProvider provider = mock(LevelProvider.class);
         Player player = mock(Player.class);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
 
         setField(level, "provider", provider);
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "chunkSendQueue", chunkSendQueue.queue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(player.getLoaderId()).thenReturn(29);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(mock(BaseFullChunk.class));
 
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 2));
-        assertTrue(chunkSendTasks.add(index));
+        assertEquals(index, chunkSendQueue.start());
 
         level.chunkRequestFailureCallback(chunkX, chunkZ);
         level.chunkRequestFailureCallback(chunkX, chunkZ);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(player, times(1)).onSubChunkRequestFail(2, chunkX, chunkZ);
     }
 
@@ -208,10 +186,8 @@ class SubChunkRequestLivenessTest {
         AsyncTask<?> task = mock(AsyncTask.class);
         Map<Long, BaseFullChunk> chunks = new ConcurrentHashMap<>();
         chunks.put(index, chunk);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue);
 
         when(server.getScheduler()).thenReturn(scheduler);
         when(player.getLoaderId()).thenReturn(31);
@@ -226,16 +202,14 @@ class SubChunkRequestLivenessTest {
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 0));
         invokeProcessChunkRequest(level);
 
-        assertTrue(chunkSendTasks.contains(index));
+        assertTrue(chunkSendQueue.started(index));
         assertTrue(chunkSendQueue.containsKey(index));
-        assertTrue(subChunkSendQueue.containsKey(index));
+        assertTrue(chunkSendQueue.hasSubChunks(index));
         verify(scheduler, times(1)).scheduleAsyncTask(isNull(), same(task));
 
         level.chunkRequestFailureCallback(chunkX, chunkZ);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
     }
 
@@ -251,10 +225,8 @@ class SubChunkRequestLivenessTest {
         BaseFullChunk chunk = mock(BaseFullChunk.class);
         Map<Long, BaseFullChunk> chunks = new ConcurrentHashMap<>();
         chunks.put(index, chunk);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue);
 
         when(player.getLoaderId()).thenReturn(37);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(chunk);
@@ -263,9 +235,7 @@ class SubChunkRequestLivenessTest {
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 1));
         invokeProcessChunkRequest(level);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(player, times(1)).onSubChunkRequestFail(1, chunkX, chunkZ);
     }
 
@@ -283,10 +253,8 @@ class SubChunkRequestLivenessTest {
         AsyncTask<?> task = mock(AsyncTask.class);
         Map<Long, BaseFullChunk> chunks = new ConcurrentHashMap<>();
         chunks.put(index, chunk);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue);
 
         when(server.getScheduler()).thenReturn(scheduler);
         when(player.getLoaderId()).thenReturn(41);
@@ -298,9 +266,7 @@ class SubChunkRequestLivenessTest {
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 2));
         invokeProcessChunkRequest(level);
 
-        assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
-        assertTrue(subChunkSendQueue.isEmpty());
         verify(player, times(1)).onSubChunkRequestFail(2, chunkX, chunkZ);
     }
 
@@ -339,9 +305,7 @@ class SubChunkRequestLivenessTest {
             Server server,
             LevelProvider provider,
             Map<Long, BaseFullChunk> chunks,
-            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue,
-            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue,
-            LongSet chunkSendTasks
+            ChunkQueueFixture chunkSendQueue
     ) throws Exception {
         setField(level, "server", server);
         setField(level, "provider", provider);
@@ -350,7 +314,7 @@ class SubChunkRequestLivenessTest {
         setField(level, "chunkTickList", new Long2IntOpenHashMap());
         setField(level, "lastChunkPos", new long[4]);
         setField(level, "lastChunk", new BaseFullChunk[4]);
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "chunkSendQueue", chunkSendQueue.queue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         when(server.isPrimaryThread()).thenReturn(false);
     }

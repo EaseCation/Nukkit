@@ -22,6 +22,41 @@ public interface ChunkSection {
         return false;
     }
 
+    /**
+     * 存储格式可以通过主层调色板排除不影响高度图的替换。
+     */
+    default boolean changesLightBlocking(BlockView view) {
+        return !isEmpty();
+    }
+
+    default int getViewFullId(int x, int y, int z) {
+        return getFullBlock(0, x, y, z);
+    }
+
+    default int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY, @Nullable BlockView view) {
+        if (isEmpty()) {
+            return remaining;
+        }
+        for (int x = 0; x < 16 && remaining > 0; x++) {
+            for (int z = 0; z < 16 && remaining > 0; z++) {
+                int index = (z << 4) | x;
+                if (highestY[index] != Integer.MIN_VALUE) {
+                    continue;
+                }
+                for (int y = 15; y >= 0; y--) {
+                    int id = view == null ? getBlockId(0, x, y, z)
+                            : Block.getIdFromFullId(view.remap(getViewFullId(x, y, z)));
+                    if (id != Block.AIR && Block.lightBlocking[id]) {
+                        highestY[index] = baseY + y;
+                        remaining--;
+                        break;
+                    }
+                }
+            }
+        }
+        return remaining;
+    }
+
     int getBlockId(int layer, int x, int y, int z);
 
     void setBlockId(int layer, int x, int y, int z, int id);

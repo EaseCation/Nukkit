@@ -1,16 +1,11 @@
 package cn.nukkit.level;
 
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
-import cn.nukkit.Player;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.format.generic.ChunkCachedData;
-import it.unimi.dsi.fastutil.Pair;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -150,7 +145,7 @@ class ChunkNetworkRevisionTest {
     private static Level levelWithChunk(BaseFullChunk chunk) throws Exception {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
         setField(level, "provider", mock(LevelProvider.class));
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>(), new Long2ObjectOpenHashMap<Int2ObjectMap<Pair<Player, IntSet>>>(), new LongOpenHashSet()));
+        setField(level, "chunkSendQueue", new ChunkSendQueue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         doReturn(chunk).when(level).getChunk(5, 9, false);
         return level;

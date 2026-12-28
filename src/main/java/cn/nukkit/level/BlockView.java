@@ -16,6 +16,7 @@ import java.util.NoSuchElementException;
  * <ul>
  * <li>{@link #remap(int)} 是只依赖输入的纯函数，与坐标、时间和玩家无关；同一输入始终返回同一结果。</li>
  * <li>实例不可变且线程安全：区块序列化在异步线程中调用 {@link #remap(int)}。</li>
+ * <li>空气必须保持为空气，空区段和未存储的层不会展开。其他方块可以替换为空气。</li>
  * <li>返回的方块应在所有可用协议版本中都有网络 ID，可用 {@link #isSupportedTarget(int)} 检查。
  * 个别版本不支持时，该版本的玩家会看到原方块。</li>
  * <li>不替换带方块实体的方块，也不替换成带方块实体的方块，可用 {@link #isSupportedSource(int)} 与
@@ -54,7 +55,7 @@ public interface BlockView extends ChunkView {
      * @param blockId 方块 ID（不含数据值）
      */
     static boolean isSupportedSource(int blockId) {
-        if (blockId < 0 || blockId >= Block.BLOCK_ID_COUNT || Blocks.getBlockNameById(blockId) == null) {
+        if (blockId == Block.AIR || blockId < 0 || blockId >= Block.BLOCK_ID_COUNT || Blocks.getBlockNameById(blockId) == null) {
             return false;
         }
         return Block.get(blockId).getBlockEntityType() == 0;

@@ -125,6 +125,9 @@ public final class MappedBlockView implements BlockView {
         }
 
         private static BlockRemapResult checkSource(int id) {
+            if (id == Block.AIR) {
+                return BlockRemapResult.SOURCE_AIR;
+            }
             if (id < 0 || id >= Block.BLOCK_ID_COUNT || Blocks.getBlockNameById(id) == null) {
                 return BlockRemapResult.UNKNOWN_SOURCE;
             }

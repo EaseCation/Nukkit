@@ -2,6 +2,7 @@ package cn.nukkit.level.format.generic;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
@@ -41,6 +42,11 @@ public final class EmptyChunkSection implements ChunkSection {
 
     public EmptyChunkSection(int y) {
         this.y = y;
+    }
+
+    @Override
+    public boolean isUnchangedBy(BlockView view) {
+        return true;
     }
 
     @Override

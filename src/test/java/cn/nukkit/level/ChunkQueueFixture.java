@@ -1,19 +1,29 @@
 package cn.nukkit.level;
 
-import cn.nukkit.Player;
-import it.unimi.dsi.fastutil.Pair;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.IntSet;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.LongSet;
-
 public final class ChunkQueueFixture {
-    private ChunkQueueFixture() {
+    private final ChunkSendQueue queue = new ChunkSendQueue();
+
+    public Object queue() {
+        return queue;
     }
 
-    public static Object create(Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunks,
-                                Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunks,
-                                LongSet tasks) {
-        return new Level.ChunkSendQueues(chunks, subChunks, tasks);
+    public boolean containsKey(long index) {
+        return queue.get(index) != null;
+    }
+
+    public boolean hasSubChunks(long index) {
+        return !queue.get(index).sub.isEmpty();
+    }
+
+    public boolean started(long index) {
+        return containsKey(index) && queue.waitingCount() == 0;
+    }
+
+    public long start() {
+        return queue.start().index;
+    }
+
+    public boolean isEmpty() {
+        return queue.size() == 0 && queue.waitingCount() == 0;
     }
 }

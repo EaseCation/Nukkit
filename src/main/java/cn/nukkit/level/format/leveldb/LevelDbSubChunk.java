@@ -146,6 +146,7 @@ public class LevelDbSubChunk implements ChunkSection {
         }
     }
 
+    @Override
     public boolean changesLightBlocking(BlockView view) {
         readLock.lock();
         try {
@@ -159,7 +160,8 @@ public class LevelDbSubChunk implements ChunkSection {
         return fillHighestLightBlockingY(highestY, remaining, baseY, null);
     }
 
-    protected int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY, @Nullable BlockView view) {
+    @Override
+    public int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY, @Nullable BlockView view) {
         if (remaining <= 0) {
             return 0;
         }

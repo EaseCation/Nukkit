@@ -5,6 +5,7 @@ import cn.nukkit.level.BlockView;
 import cn.nukkit.level.HeightRange;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.generic.ChunkHeightMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -93,7 +94,7 @@ class LevelDbChunkHeightMapTest {
             }
         };
         assertTrue(((LevelDbSubChunk) chunk.getSection(1)).changesLightBlocking(palette));
-        int[] highest = LevelDbChunk.highestLightBlockingY(chunk.getSections(), range, y -> y == 1 ? palette : null);
+        int[] highest = ChunkHeightMap.highestLightBlockingY(chunk.getSections(), range, y -> y == 1 ? palette : null);
         assertEquals(-12, highest[LevelDbChunk.index2d(1, 2)]);
         assertEquals(Integer.MIN_VALUE, highest[LevelDbChunk.index2d(2, 2)]);
         assertEquals(22, highest[LevelDbChunk.index2d(3, 2)]);

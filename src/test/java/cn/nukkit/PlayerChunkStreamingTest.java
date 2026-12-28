@@ -24,19 +24,14 @@ import cn.nukkit.network.protocol.ChunkRadiusUpdatedPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.LevelChunkPacket12060;
 import cn.nukkit.plugin.PluginManager;
-import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -129,9 +124,7 @@ class PlayerChunkStreamingTest {
     }
 
     private static Level createLevelWithRealLoaderRegistry(Server server, LevelProvider provider,
-                                                           Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue,
-                                                           Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue,
-                                                           LongSet chunkSendTasks,
+                                                           ChunkQueueFixture chunkSendQueue,
                                                            Int2ObjectMap<ChunkLoader> loaders,
                                                            Int2IntMap loaderCounter) throws Exception {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
@@ -146,7 +139,7 @@ class PlayerChunkStreamingTest {
         setField(level, "players", new Long2ObjectOpenHashMap<Player>());
         setField(level, "entities", new Long2ObjectOpenHashMap<>());
         setField(level, "updateEntities", new Long2ObjectOpenHashMap<>());
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        setField(level, "chunkSendQueue", chunkSendQueue.queue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
         doReturn(Dimension.OVERWORLD).when(level).getDimension();
         doReturn(Collections.emptyMap()).when(level).getChunkEntities(anyInt(), anyInt());
@@ -159,13 +152,11 @@ class PlayerChunkStreamingTest {
     void orderChunksDeduplicatesInFlightChunksAndFailureUnblocksRetry() throws Exception {
         LevelProvider provider = mock(LevelProvider.class);
         when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
-        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);
@@ -181,7 +172,7 @@ class PlayerChunkStreamingTest {
         player.usedChunks.put(inFlight, false);
         level.registerChunkLoader(player, 1, 0, false);
         level.requestChunk(1, 0, player, 0);
-        chunkSendTasks.add(inFlight);
+        assertEquals(inFlight, chunkSendQueue.start());
 
         assertTrue(level.isChunkInUse(1, 0));
         assertTrue(player.orderChunks());
@@ -210,14 +201,12 @@ class PlayerChunkStreamingTest {
 
     @Test
     void sendQueuedChunkCancelledEventUnregistersLoaderAndLeavesNoLeakAfterSwitchLevel() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
         PluginManager plugins = mock(PluginManager.class);
-        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);
@@ -261,13 +250,11 @@ class PlayerChunkStreamingTest {
 
     @Test
     void sendQueuedChunkPopulateFalseUnregistersLoaderAndLeavesNoLeakAfterClose() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
-        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);
@@ -311,13 +298,11 @@ class PlayerChunkStreamingTest {
 
     @Test
     void failChunkRequestUnregistersOnlyPendingPlayersAndLeavesNoLeakAfterClose() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
-        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, null, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);
@@ -346,7 +331,7 @@ class PlayerChunkStreamingTest {
         assertEquals(2, level.getChunkLoaders(5, 6).length);
         assertEquals(2, level.getChunkPlayers(5, 6).size());
 
-        chunkSendTasks.add(index);
+        assertEquals(index, chunkSendQueue.start());
         level.chunkRequestFailureCallback(5, 6);
 
         assertFalse(pendingPlayer.usedChunks.containsKey(index));
@@ -379,13 +364,11 @@ class PlayerChunkStreamingTest {
                 when(provider.requestChunkTask(1, 0)).thenReturn(null);
             }
 
-            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-            Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-            LongSet chunkSendTasks = new LongOpenHashSet();
+            ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
             Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
             Int2IntMap loaderCounter = new Int2IntOpenHashMap();
             Server server = mock(Server.class);
-            Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+            Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, loaders, loaderCounter);
             when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
             when(server.getDefaultLevel()).thenReturn(level);
             when(server.getViewDistance()).thenReturn(8);
@@ -412,7 +395,6 @@ class PlayerChunkStreamingTest {
             processChunkRequest.invoke(level);
 
             assertTrue(chunkSendQueue.isEmpty(), "Failed startup must remove entry from chunkSendQueue");
-            assertTrue(chunkSendTasks.isEmpty(), "Failed startup must clear chunkSendTasks");
             assertFalse(player.usedChunks.containsKey(target),
                     "Failed startup via processChunkRequest must clear pending usedChunks entry (throwOnStart=" + throwOnStart + ")");
             assertFalse(level.isChunkInUse(1, 0),
@@ -430,22 +412,18 @@ class PlayerChunkStreamingTest {
 
     @Test
     void cancelledEventSwitchingLevelInsideCallbackPreservesTargetLevelStateAndCleansOldLevel() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> oldQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> oldSubQueue = new Long2ObjectOpenHashMap<>();
-        LongSet oldTasks = new LongOpenHashSet();
+        ChunkQueueFixture oldQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> oldLoaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap oldLoaderCounter = new Int2IntOpenHashMap();
 
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> newQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> newSubQueue = new Long2ObjectOpenHashMap<>();
-        LongSet newTasks = new LongOpenHashSet();
+        ChunkQueueFixture newQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> newLoaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap newLoaderCounter = new Int2IntOpenHashMap();
 
         Server server = mock(Server.class);
         PluginManager plugins = mock(PluginManager.class);
-        Level oldLevel = createLevelWithRealLoaderRegistry(server, null, oldQueue, oldSubQueue, oldTasks, oldLoaders, oldLoaderCounter);
-        Level targetLevel = createLevelWithRealLoaderRegistry(server, null, newQueue, newSubQueue, newTasks, newLoaders, newLoaderCounter);
+        Level oldLevel = createLevelWithRealLoaderRegistry(server, null, oldQueue, oldLoaders, oldLoaderCounter);
+        Level targetLevel = createLevelWithRealLoaderRegistry(server, null, newQueue, newLoaders, newLoaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(oldLevel);
         when(server.getViewDistance()).thenReturn(8);
@@ -483,15 +461,13 @@ class PlayerChunkStreamingTest {
 
     @Test
     void voidPopulateChunkFastPathFiresPopulateEventAndLoaderCallbackExactlyOnce() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
         PluginManager plugins = mock(PluginManager.class);
         LevelProvider provider = mock(LevelProvider.class);
-        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, loaders, loaderCounter);
         setField(level, "generatorClass", cn.nukkit.level.generator.Void.class);
         setField(level, "chunkPopulationQueue", new Long2BooleanOpenHashMap());
         setField(level, "chunkPopulationQueueSize", 8);
@@ -562,10 +538,8 @@ class PlayerChunkStreamingTest {
     @Test
     void requestChunkFastPathDeliversCachedChunkImmediatelyWhenCacheChunksEnabled() throws Exception {
         Level level = mock(Level.class, CALLS_REAL_METHODS);
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
-        setField(level, "chunkSendQueues", ChunkQueueFixture.create(chunkSendQueue, subChunkSendQueue, chunkSendTasks));
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
+        setField(level, "chunkSendQueue", chunkSendQueue.queue());
         setField(level, "viewChunkSendQueues", new Reference2ObjectOpenHashMap<>());
 
         BaseFullChunk chunk = mock(BaseFullChunk.class);
@@ -603,7 +577,8 @@ class PlayerChunkStreamingTest {
         assertTrue(chunkSendQueue.containsKey(Level.chunkHash(3, 4)));
 
         // Cache enabled -> delivers immediately without touching queue.
-        chunkSendQueue.clear();
+        chunkSendQueue.start();
+        level.chunkRequestFailureCallback(3, 4);
         level.setCacheChunks(true);
         level.requestChunk(3, 4, player, 0);
         verify(player, times(1)).sendChunk(0, 3, 4, 8, cachedData, cachedPacket);
@@ -612,15 +587,13 @@ class PlayerChunkStreamingTest {
 
     @Test
     void skippedDimensionOrAbortedSendChunkClearsPendingUsedChunkAndSchedulesRetry() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
         LevelProvider provider = mock(LevelProvider.class);
         when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
-        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);
@@ -684,7 +657,7 @@ class PlayerChunkStreamingTest {
         player.usedChunks.put(index, false);
         level.registerChunkLoader(player, 1, 0, false);
         level.requestChunk(1, 0, player, 1);
-        chunkSendTasks.add(index);
+        assertEquals(index, chunkSendQueue.start());
         doNothing().when(player).sendChunk(eq(1), eq(1), eq(0), anyInt(), any(), any(DataPacket.class));
 
         level.chunkRequestCallback(1L, 1, 0, cachedData, Map.of(StaticVersion.V1_21_40, new byte[]{1}), new byte[0], new byte[0], Collections.emptyMap());
@@ -707,15 +680,13 @@ class PlayerChunkStreamingTest {
 
     @Test
     void orderChunksRecoversOrphanedPendingChunkWithoutDuplicatingInFlightRequest() throws Exception {
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
-        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
-        LongSet chunkSendTasks = new LongOpenHashSet();
+        ChunkQueueFixture chunkSendQueue = new ChunkQueueFixture();
         Int2ObjectMap<ChunkLoader> loaders = new Int2ObjectOpenHashMap<>();
         Int2IntMap loaderCounter = new Int2IntOpenHashMap();
         Server server = mock(Server.class);
         LevelProvider provider = mock(LevelProvider.class);
         when(provider.getSpawn()).thenReturn(new Vector3(1000, 64, 1000));
-        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, subChunkSendQueue, chunkSendTasks, loaders, loaderCounter);
+        Level level = createLevelWithRealLoaderRegistry(server, provider, chunkSendQueue, loaders, loaderCounter);
         when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
         when(server.getDefaultLevel()).thenReturn(level);
         when(server.getViewDistance()).thenReturn(8);

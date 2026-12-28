@@ -125,6 +125,14 @@ public class ChunkSection implements cn.nukkit.level.format.ChunkSection {
     }
 
     @Override
+    public int getViewFullId(int x, int y, int z) {
+        // 存档的旧式编码与网络视图使用的完整方块 ID 不同。
+        synchronized (storage) {
+            return Block.getFullId(storage.getBlockId(x, y, z), storage.getBlockData(x, y, z));
+        }
+    }
+
+    @Override
     public int getFullBlock(int layer, int x, int y, int z) {
         synchronized (storage) {
             return storage.getFullBlock(x, y, z);

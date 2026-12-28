@@ -17,6 +17,10 @@ public enum BlockRemapResult {
      */
     UNKNOWN_SOURCE,
     /**
+     * 空气不能作为替换源
+     */
+    SOURCE_AIR,
+    /**
      * 源方块带方块实体。方块实体数据不经过替换表，替换后客户端会收到与方块不匹配的方块实体数据
      */
     SOURCE_HAS_BLOCK_ENTITY,

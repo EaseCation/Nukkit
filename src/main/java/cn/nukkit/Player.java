@@ -338,6 +338,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      */
     @Nullable
     private LongSortedSet blockViewResendChunks;
+    @Nullable
+    private ViewHistory viewHistory;
+
+    private static final class ViewHistory {
+        private final LongSortedSet unloaded = new LongLinkedOpenHashSet();
+        private int limit;
+
+        void remember(long index, int loaded) {
+            // 历史上限取玩家在当前世界的实际加载峰值，不随移动距离增长。
+            limit = Math.max(limit, loaded);
+            unloaded.add(index);
+            if (unloaded.size() > limit) {
+                unloaded.remove(unloaded.firstLong());
+            }
+        }
+    }
+
     /**
      * 待重发区块所属的世界；玩家切换世界后剩余的重发作废
      */
@@ -1037,7 +1054,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     // Remove old chunks
     public void removeAllChunks() {
-        clearChunkViews();
         dummyBossBars.values().forEach(DummyBossBar::destroy);
 
         for (long index : new LongArrayList(this.usedChunks.keySet())) {
@@ -1045,6 +1061,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             int chunkZ = Level.getHashZ(index);
             this.unloadChunk(chunkX, chunkZ, this.level);
         }
+        clearChunkViews();
     }
 
     public void unloadChunk(int x, int z) {
@@ -1055,6 +1072,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         level = level == null ? this.level : level;
         long index = Level.chunkHash(x, z);
         if (this.usedChunks.containsKey(index)) {
+            // 客户端可在服务端缩小视距后继续保留旧列。只记录坐标，不延长视图或世界的生命周期。
+            if (level == this.level && level.isChunkViewEnabled() && usedChunks.get(index) && isSubChunkRequestAvailable()) {
+                if (viewHistory == null) {
+                    viewHistory = new ViewHistory();
+                }
+                viewHistory.remember(index, usedChunks.size());
+            }
             for (Entity entity : new ObjectArrayList<>(level.getChunkEntities(x, z).values())) {
                 if (entity != this) {
                     entity.despawnFrom(this);
@@ -8206,7 +8230,30 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void sendSubChunks(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, byte[] heightMapType, byte[][] heightMap) {
     }
 
+    /**
+     * 已发送列切换展示后，允许接入层补充仅重发列头无法刷新的区段。
+     */
+    protected void onChunkViewRefresh(int x, int z, int subChunkCount) {
+    }
+
     public void onSubChunkRequestFail(int dimension, int x, int z) {
+    }
+
+    public final void finishChunkViewSend(int x, int z, int count, boolean refresh) {
+        if (!refresh && viewHistory == null) {
+            return;
+        }
+        long index = Level.chunkHash(x, z);
+        if (!usedChunks.get(index)) {
+            return;
+        }
+        boolean returning = viewHistory != null && viewHistory.unloaded.remove(index);
+        if (returning && viewHistory.unloaded.isEmpty()) {
+            viewHistory = null;
+        }
+        if (refresh || returning) {
+            onChunkViewRefresh(x, z, count);
+        }
     }
 
     protected boolean hasSubChunkRequest() {
@@ -8568,6 +8615,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     private void clearChunkViews() {
         chunkViews = null;
+        viewHistory = null;
         clearBlockViewResend();
     }
 
