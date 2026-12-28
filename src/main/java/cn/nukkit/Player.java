@@ -337,8 +337,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * 视图变更后待按新视图重发的区块，按距离由近到远排列，每 tick 最多重发 chunksPerTick 个
      */
     @Nullable
-    private LongList blockViewResendChunks;
-    private int blockViewResendCursor;
+    private LongSortedSet blockViewResendChunks;
     /**
      * 待重发区块所属的世界；玩家切换世界后剩余的重发作废
      */
@@ -8548,12 +8547,19 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             chunkViews.put(index, view);
         } else if (chunkViews != null) {
-            forgetChunkView(index);
+            removeSelectedView(index);
         }
         return view;
     }
 
     public void forgetChunkView(long index) {
+        if (blockViewResendChunks != null) {
+            blockViewResendChunks.remove(index);
+        }
+        removeSelectedView(index);
+    }
+
+    private void removeSelectedView(long index) {
         Long2ObjectMap<ChunkView> views = chunkViews;
         if (views != null && views.remove(index) != null && views.isEmpty()) {
             chunkViews = null;
@@ -8575,19 +8581,21 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         if (chunkViews == null && !level.isChunkViewEnabled()) {
             return;
         }
-        // 批量切换只合并此前未发完的坐标，避免每插入一个坐标都扫描整个队列。
-        LongSet pending = blockViewResendChunks == null ? null :
-                new LongOpenHashSet(blockViewResendChunks.subList(blockViewResendCursor, blockViewResendChunks.size()));
         for (LongIterator it = usedChunks.keySet().iterator(); it.hasNext();) {
             long index = it.nextLong();
             ChunkView previous = getChunkView(index);
             if (selectChunkView(level, Level.getHashX(index), Level.getHashZ(index)) != previous
-                    && usedChunks.get(index) && (pending == null || !pending.contains(index))) {
+                    && usedChunks.get(index)) {
                 queueViewResend(index);
             }
         }
         if (blockViewResendChunks != null) {
-            blockViewResendChunks.subList(blockViewResendCursor, blockViewResendChunks.size()).unstableSort(chunkComparator.snapshot());
+            long[] sorted = blockViewResendChunks.toLongArray();
+            LongArrays.unstableSort(sorted, chunkComparator.snapshot());
+            blockViewResendChunks.clear();
+            for (long index : sorted) {
+                blockViewResendChunks.add(index);
+            }
             blockViewResendLevel = level;
         }
     }
@@ -8598,14 +8606,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
         selectChunkView(level, x, z);
-        if (usedChunks.get(index) && (blockViewResendChunks == null || blockViewResendChunks.lastIndexOf(index) < blockViewResendCursor)) {
+        if (usedChunks.get(index)) {
             queueViewResend(index);
         }
     }
 
+    public boolean isChunkViewRefreshPending(long index) {
+        return blockViewResendChunks != null && blockViewResendChunks.contains(index);
+    }
+
     private void queueViewResend(long index) {
         if (blockViewResendChunks == null) {
-            blockViewResendChunks = new LongArrayList();
+            blockViewResendChunks = new LongLinkedOpenHashSet();
             blockViewResendLevel = level;
         }
         blockViewResendChunks.add(index);
@@ -8690,9 +8702,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
         int sent = 0;
-        int size = this.blockViewResendChunks.size();
-        while (this.blockViewResendCursor < size && sent < limit) {
-            long index = this.blockViewResendChunks.getLong(this.blockViewResendCursor++);
+        while (!blockViewResendChunks.isEmpty() && sent < limit) {
+            long index = blockViewResendChunks.firstLong();
+            blockViewResendChunks.remove(index);
             // 已卸载的区块无需重发；重新进入加载队列的区块会按当前视图正常发送
             if (!this.usedChunks.get(index)) {
                 continue;
@@ -8704,14 +8716,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             sent++;
         }
-        if (this.blockViewResendCursor >= this.blockViewResendChunks.size()) {
+        if (blockViewResendChunks.isEmpty()) {
             this.clearBlockViewResend();
         }
     }
 
     private void clearBlockViewResend() {
         this.blockViewResendChunks = null;
-        this.blockViewResendCursor = 0;
         this.blockViewResendLevel = null;
     }
 

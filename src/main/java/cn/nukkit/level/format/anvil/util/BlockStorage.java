@@ -169,19 +169,23 @@ public class BlockStorage {
 
     /**
      * 写出客户端缓存格式，按观察者方块视图替换方块；视图为空时不替换。
-     * @return all air（按原方块判断）
+     * @return all air（按替换后的方块判断）
      */
     public boolean writeToCache(BinaryStream stream, @Nullable BlockView view) {
         PalettedSubChunkStorage storage = PalettedSubChunkStorage.ofBlock(Block.AIR);
         int airCount = 0;
         for (int i = 0; i < SECTION_SIZE; i++) {
             int blockId = blockIds[i] & 0xff;
-            if (blockId == Block.AIR) {
+            int fullId = Block.getFullId(blockId, blockData.get(i));
+            if (view != null) {
+                fullId = view.remap(fullId);
+            }
+            if (Block.getIdFromFullId(fullId) == Block.AIR) {
                 ++airCount;
             }
-            storage.set(i, Block.getFullId(blockId, blockData.get(i)));
+            storage.set(i, fullId);
         }
-        storage.writeToCache(stream, view);
+        storage.writeToCache(stream);
         return airCount == SECTION_SIZE;
     }
 

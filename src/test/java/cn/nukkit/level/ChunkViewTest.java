@@ -1,5 +1,6 @@
 package cn.nukkit.level;
 
+import cn.nukkit.block.Block;
 import cn.nukkit.level.format.generic.ChunkCachedData;
 import cn.nukkit.level.format.generic.ChunkViewCache;
 import cn.nukkit.level.util.PalettedSubChunkStorage;
@@ -87,6 +88,22 @@ class ChunkViewTest {
             }
         }
         assertEquals(198, hits);
+    }
+
+    @Test
+    void mappedAirIgnoresUnusedPaletteEntriesAndKeepsSourceIntact() {
+        int air = Block.getFullId(Block.AIR, 0);
+        int stone = Block.getFullId(Block.STONE, 0);
+        int gold = Block.getFullId(Block.GOLD_BLOCK, 0);
+        PalettedSubChunkStorage storage = PalettedSubChunkStorage.ofBlock(air);
+        BlockView view = new Mapping(gold, air);
+        storage.set(1, gold);
+        assertTrue(storage.isEmptyForView(view));
+        storage.set(2, stone);
+        assertFalse(storage.isEmptyForView(view));
+        storage.set(2, air);
+        assertTrue(storage.isEmptyForView(view));
+        assertEquals(gold, storage.get(1));
     }
 
     @Test

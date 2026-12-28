@@ -106,7 +106,7 @@ public interface ChunkSection {
     /**
      * Paletted sub chunk storage (client blob cache)，写出前按观察者方块视图替换方块。
      * 视图为空时与 {@link #writeToCache(BinaryStream)} 相同；不含方块的实现可直接沿用默认实现。
-     * @return all air（按原方块判断）
+     * @return all air（按替换后的方块判断）
      */
     default boolean writeToCache(BinaryStream stream, @Nullable BlockView view) {
         return writeToCache(stream);

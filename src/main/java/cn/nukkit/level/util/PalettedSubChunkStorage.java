@@ -233,6 +233,45 @@ public class PalettedSubChunkStorage {
         }
     }
 
+    public boolean changesLightBlocking(BlockView view) {
+        for (int i = 0; i < palette.size(); i++) {
+            int source = palette.getInt(i);
+            int target = view.remap(source);
+            if (source != target && blocksLight(source) != blocksLight(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean blocksLight(int fullId) {
+        int id = Block.getIdFromFullId(fullId);
+        return id != BlockID.AIR && Block.lightBlocking[id];
+    }
+
+    public boolean isEmptyForView(BlockView view) {
+        boolean removed = false;
+        boolean retained = false;
+        for (int i = 0; i < palette.size(); i++) {
+            int source = palette.getInt(i);
+            if (Block.getIdFromFullId(view.remap(source)) != BlockID.AIR) {
+                retained = true;
+            } else if (Block.getIdFromFullId(source) != BlockID.AIR) {
+                removed = true;
+            }
+        }
+        if (!removed || !retained) {
+            return !retained;
+        }
+        // 只有部分方块被清空时，才需要排除调色板中已经不再使用的条目。
+        for (int j = 0; j < SUB_CHUNK_SIZE; j++) {
+            if (Block.getIdFromFullId(view.remap(get(j))) != BlockID.AIR) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public boolean isUnchangedBy(BlockView view) {
         for (int i = 0; i < palette.size(); i++) {
             int source = palette.getInt(i);

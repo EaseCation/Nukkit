@@ -1,6 +1,7 @@
 package cn.nukkit.level.format.leveldb;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.HeightRange;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.LevelProvider;
@@ -64,6 +65,39 @@ class LevelDbChunkHeightMapTest {
         chunk.recalculateHeightMap();
         assertFalse(chunk.isHeightmapOrBiomesDirty());
         assertFalse(chunk.hasChanged());
+    }
+
+    @Test
+    void viewHeightTracksRemovedAndAddedLightBlockersWithoutChangingWorld() {
+        HeightRange range = HeightRange.blockY(-64, 320);
+        LevelDbChunk chunk = createChunk(range);
+        setSectionBlock(chunk, 0, 1, -12, 2, Block.STONE);
+        setSectionBlock(chunk, 0, 1, 22, 2, Block.GOLD_BLOCK);
+        setSectionBlock(chunk, 0, 2, 22, 2, Block.GOLD_BLOCK);
+        setSectionBlock(chunk, 0, 3, 22, 2, Block.GLASS);
+        setSectionBlock(chunk, 1, 2, 23, 2, Block.STONE);
+        chunk.recalculateHeightMap();
+        BlockView palette = new BlockView() {
+            @Override
+            public int remap(int fullId) {
+                return switch (Block.getIdFromFullId(fullId)) {
+                    case Block.GOLD_BLOCK -> Block.getFullId(Block.AIR, 0);
+                    case Block.GLASS -> Block.getFullId(Block.STONE, 0);
+                    default -> fullId;
+                };
+            }
+
+            @Override
+            public String getName() {
+                return "height";
+            }
+        };
+        assertTrue(((LevelDbSubChunk) chunk.getSection(1)).changesLightBlocking(palette));
+        int[] highest = LevelDbChunk.highestLightBlockingY(chunk.getSections(), range, y -> y == 1 ? palette : null);
+        assertEquals(-12, highest[LevelDbChunk.index2d(1, 2)]);
+        assertEquals(Integer.MIN_VALUE, highest[LevelDbChunk.index2d(2, 2)]);
+        assertEquals(22, highest[LevelDbChunk.index2d(3, 2)]);
+        assertEquals(23, chunk.getHeightMap(1, 2));
     }
 
     @Test

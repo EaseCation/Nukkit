@@ -12,6 +12,8 @@ import cn.nukkit.level.Level;
 import cn.nukkit.level.format.Chunk;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.LevelProvider;
+import cn.nukkit.level.format.leveldb.LevelDbChunk;
+import cn.nukkit.level.format.leveldb.LevelDbSubChunk;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.Compressor;
@@ -101,6 +103,23 @@ public class ChunkRequestTask extends AsyncTask<Void> {
                 ? level.originalForChunkView(base, Level.chunkHash(chunkX, chunkZ), networkRevision) : null;
         original = cached != null && cached.getBlobCache() != null && cached.getPacketCache() != null
                 && cached.getPacketCache().getRequestedVersions().containsAll(requestedVersions) ? cached : null;
+    }
+
+    private void updateViewHeightmap(ChunkSection[] sections, int minY, int maxY, int offset) {
+        for (int y = maxY; y >= minY; y--) {
+            BlockView palette = view.paletteForSection(y);
+            ChunkSection section = sections[Level.subChunkYtoIndex(y)];
+            if (palette == null || (section instanceof LevelDbSubChunk db
+                    ? !db.changesLightBlocking(palette) : section.isEmpty())) {
+                continue;
+            }
+            // 仅遮光性变化时重算任务私有副本；上层被移除时还需查找未映射的下层。
+            int[] highest = LevelDbChunk.highestLightBlockingY(sections, heightRange, view);
+            for (int i = 0; i < highest.length; i++) {
+                heightmap[i] = highest[i] == Integer.MIN_VALUE ? 0 : (short) Level.yToIndex(highest[i] + 1, offset);
+            }
+            return;
+        }
     }
 
     private boolean canReuseOriginal(int minY, int maxY) {
@@ -200,6 +219,9 @@ public class ChunkRequestTask extends AsyncTask<Void> {
                 fullChunkBlockEntities = stream.getBuffer();
             }
 
+            if (view != null) {
+                updateViewHeightmap(sections, minChunkY, topChunkY, yIndexOffset);
+            }
             byte[] heightmapType = new byte[count];
             byte[][] heightmapData = new byte[count][];
 
@@ -251,7 +273,9 @@ public class ChunkRequestTask extends AsyncTask<Void> {
             Long2ObjectMap<byte[]> blobsLegacy = new Long2ObjectOpenHashMap<>(blobCount);
             LongList blobIdsLegacy = new LongArrayList(blobCount);
 
-            boolean unchanged = original != null && original.getSubChunkCount() == count;
+            boolean unchanged = original != null && original.getSubChunkCount() == count
+                    && Arrays.equals(original.getHeightMapType(), heightmapType)
+                    && Arrays.deepEquals(original.getHeightMapData(), heightmapData);
             for (int chunkY = minChunkY; chunkY <= topChunkY; chunkY++) {
                 stream.reuse();
                 emptySection[Level.yToIndex(chunkY, chunkYIndexOffset)] = sections[Level.subChunkYtoIndex(chunkY)]

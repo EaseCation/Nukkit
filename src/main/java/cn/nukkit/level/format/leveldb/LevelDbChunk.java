@@ -1,6 +1,8 @@
 package cn.nukkit.level.format.leveldb;
 
 import cn.nukkit.block.Block;
+import cn.nukkit.level.BlockView;
+import cn.nukkit.level.ChunkView;
 import cn.nukkit.level.HeightRange;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.biome.BiomeID;
@@ -565,18 +567,34 @@ public class LevelDbChunk extends BaseChunk {
     @Override
     public void recalculateHeightMap() {
         HeightRange heightRange = getHeightRange();
+        int[] highestY = highestLightBlockingY(sections, heightRange, null);
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                int y = highestY[index2d(x, z)];
+                if (y != Integer.MIN_VALUE) {
+                    this.setHeightMap(x, z, y + 1);
+                } else {
+                    this.setHeightmapValue(x, z, 0);
+                }
+            }
+        }
+    }
+
+    public static int[] highestLightBlockingY(ChunkSection[] sections, HeightRange heightRange, @Nullable ChunkView view) {
         int[] highestY = new int[SUB_CHUNK_2D_SIZE];
         Arrays.fill(highestY, Integer.MIN_VALUE);
         int remaining = SUB_CHUNK_2D_SIZE;
 
         for (int chunkY = heightRange.getMaxChunkY() - 1; chunkY >= heightRange.getMinChunkY() && remaining > 0; chunkY--) {
-            ChunkSection subChunk = this.sections[Level.subChunkYtoIndex(chunkY)];
+            ChunkSection subChunk = sections[Level.subChunkYtoIndex(chunkY)];
             if (subChunk == null) {
                 continue;
             }
+            BlockView palette = view == null ? null : view.paletteForSection(chunkY);
             int baseY = chunkY << 4;
-            if (subChunk instanceof LevelDbSubChunk) {
-                remaining = ((LevelDbSubChunk) subChunk).fillHighestLightBlockingY(highestY, remaining, baseY);
+            if (subChunk instanceof LevelDbSubChunk db) {
+                remaining = palette == null ? db.fillHighestLightBlockingY(highestY, remaining, baseY)
+                        : db.fillHighestLightBlockingY(highestY, remaining, baseY, palette);
                 continue;
             }
             if (subChunk.isEmpty()) {
@@ -590,6 +608,12 @@ public class LevelDbChunk extends BaseChunk {
                     }
                     for (int localY = 15; localY >= 0; localY--) {
                         int blockId = subChunk.getBlockId(0, x, localY, z);
+                        if (palette != null) {
+                            int fullId = subChunk instanceof cn.nukkit.level.format.anvil.ChunkSection anvil
+                                    ? Block.getFullId(blockId, anvil.getBlockData(0, x, localY, z))
+                                    : subChunk.getFullBlock(0, x, localY, z);
+                            blockId = Block.getIdFromFullId(palette.remap(fullId));
+                        }
                         if (blockId != Block.AIR && Block.lightBlocking[blockId]) {
                             highestY[index] = baseY | localY;
                             remaining--;
@@ -600,16 +624,7 @@ public class LevelDbChunk extends BaseChunk {
             }
         }
 
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int y = highestY[index2d(x, z)];
-                if (y != Integer.MIN_VALUE) {
-                    this.setHeightMap(x, z, y + 1);
-                } else {
-                    this.setHeightmapValue(x, z, 0);
-                }
-            }
-        }
+        return highestY;
     }
 
     @Override

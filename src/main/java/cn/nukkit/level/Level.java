@@ -372,7 +372,7 @@ public class Level implements ChunkManager, Metadatable {
         viewMetrics = enabled ? new ChunkViewMetrics() : null;
         if (!enabled) {
             for (ChunkSendQueues queues : viewChunkSendQueues.values()) {
-                queues.discardResults.addAll(queues.chunkSendTasks);
+                queues.discardResults.addAll(queues.chunkSendQueue.keySet());
             }
             for (BaseFullChunk chunk : getChunks().values()) {
                 chunk.clearDerivedChunkData();
@@ -4024,12 +4024,20 @@ public class Level implements ChunkManager, Metadatable {
         return requestSubChunks(x, z, player, dimension.getId());
     }
 
+    private boolean ownsViewColumn(Player player, long index) {
+        Int2ObjectMap<Player> loaders = playerLoaders.get(index);
+        return player.getLevel() == this && loaders != null && loaders.get(player.getLoaderId()) == player
+                && player.usedChunks.containsKey(index);
+    }
+
     public boolean requestSubChunks(int x, int z, Player player, int dimension) {
         int loaderId = player.getLoaderId();
-        if (loaderId <= 0 || provider == null || this.provider.getChunk(x, z, false) == null) {
+        long index = Level.chunkHash(x, z);
+        // 迟到请求不能把已卸载列误认为原始视图。拒绝时由调用方结算其发送队列。
+        if (loaderId <= 0 || provider == null || (viewMetrics != null && !ownsViewColumn(player, index))
+                || provider.getChunk(x, z, false) == null) {
             return false;
         }
-        long index = Level.chunkHash(x, z);
         ChunkView view = viewMetrics == null ? null : player.getChunkView(index);
         ChunkViewMetrics metrics = view == null ? null : viewMetrics;
         if (metrics != null) {
@@ -4493,10 +4501,23 @@ public class Level implements ChunkManager, Metadatable {
         if (view == null && viewMetrics == null) {
             return false;
         }
-        if (viewMetrics != null && player.getChunkView(Level.chunkHash(x, z)) == view) {
+        long index = chunkHash(x, z);
+        if (player.getLevel() != this || player.getLoaderId() <= 0) {
+            return true;
+        }
+        if (subChunks && !ownsViewColumn(player, index)) {
+            forEachCurrentChunkDimension(player, dimensions, dimension -> player.onSubChunkRequestFail(dimension, x, z));
+            return true;
+        }
+        // 视图往返切换时，早期同视图结果也必须让位给尚未消费的刷新预算。
+        if (!subChunks && player.usedChunks.get(index) && player.isChunkViewRefreshPending(index)) {
+            return true;
+        }
+        if (viewMetrics != null && player.getChunkView(index) == view) {
             return false;
         }
-        if (player.getLevel() != this || player.getLoaderId() <= 0) {
+        // 已发送列由玩家的限速队列刷新，只有首发需要立即改投。
+        if (!subChunks && player.usedChunks.get(index)) {
             return true;
         }
         IntIterator iterator = dimensions.iterator();
@@ -4633,6 +4654,9 @@ public class Level implements ChunkManager, Metadatable {
                         } else {
                             it.remove();
                             queues.chunkSendTasks.remove(index);
+                            if (view != null) {
+                                queues.discardResults.remove(index);
+                            }
                             continue;
                         }
                     }
@@ -4640,6 +4664,25 @@ public class Level implements ChunkManager, Metadatable {
             }
 
             Int2ObjectMap<Pair<Player, IntSet>> queuedLoaders = entry.getValue();
+            if (view != null && queues.discardResults.contains(index)) {
+                // 清理时仍在排队的列还未生成任务。先改投有效请求，避免为废弃视图编码。
+                queuedLoaders.values().removeIf(pair -> !pair.left().isConnected() || !pair.left().usedChunks.containsKey(index)
+                        || rerouteChunkRequest(view, pair.left(), pair.right(), x, z, false));
+                Int2ObjectMap<Pair<Player, IntSet>> sub = queues.subChunkSendQueue.get(index);
+                if (sub != null) {
+                    sub.values().removeIf(pair -> !pair.left().isConnected()
+                            || rerouteChunkRequest(view, pair.left(), pair.right(), x, z, true));
+                    if (sub.isEmpty()) {
+                        queues.subChunkSendQueue.remove(index);
+                    }
+                }
+                if (queuedLoaders.isEmpty() && !queues.subChunkSendQueue.containsKey(index)) {
+                    it.remove();
+                    queues.chunkSendTasks.remove(index);
+                    queues.discardResults.remove(index);
+                    continue;
+                }
+            }
             AsyncTask<?> task;
             try {
                 task = provider == null ? null : view == null
@@ -6421,8 +6464,8 @@ public class Level implements ChunkManager, Metadatable {
     public void clearChunkViewCache(ChunkView view) {
         ChunkSendQueues queues = viewChunkSendQueues.get(view);
         if (queues != null) {
-            // 每列同时只有一个任务，旧任务结算后同步移除标记，不长期保留视图。
-            queues.discardResults.addAll(queues.chunkSendTasks);
+            // 每列同时只有一个任务，排队和编码中的列都要标记，结算后移除。
+            queues.discardResults.addAll(queues.chunkSendQueue.keySet());
         }
         for (BaseFullChunk chunk : this.getChunks().values()) {
             chunk.clearCachedData(view);

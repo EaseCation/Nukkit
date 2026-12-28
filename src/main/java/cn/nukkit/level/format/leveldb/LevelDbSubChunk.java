@@ -135,7 +135,7 @@ public class LevelDbSubChunk implements ChunkSection {
             }
 
             for (int localY = 15; localY >= 0; localY--) {
-                int blockId = storage.get(x, localY, z) >> Block.BLOCK_META_BITS;
+                int blockId = Block.getIdFromFullId(storage.get(x, localY, z));
                 if (blockId != BlockID.AIR && Block.lightBlocking[blockId]) {
                     return localY;
                 }
@@ -146,7 +146,20 @@ public class LevelDbSubChunk implements ChunkSection {
         }
     }
 
+    public boolean changesLightBlocking(BlockView view) {
+        readLock.lock();
+        try {
+            return hasLayerUnsafe(0) && storages[0].changesLightBlocking(view);
+        } finally {
+            readLock.unlock();
+        }
+    }
+
     protected int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY) {
+        return fillHighestLightBlockingY(highestY, remaining, baseY, null);
+    }
+
+    protected int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY, @Nullable BlockView view) {
         if (remaining <= 0) {
             return 0;
         }
@@ -169,7 +182,8 @@ public class LevelDbSubChunk implements ChunkSection {
                         continue;
                     }
                     for (int localY = 15; localY >= 0; localY--) {
-                        int blockId = storage.get(x, localY, z) >> Block.BLOCK_META_BITS;
+                        int fullId = storage.get(x, localY, z);
+                        int blockId = Block.getIdFromFullId(view == null ? fullId : view.remap(fullId));
                         if (blockId != BlockID.AIR && Block.lightBlocking[blockId]) {
                             highestY[index] = baseY | localY;
                             if (--remaining == 0) {
@@ -583,7 +597,7 @@ public class LevelDbSubChunk implements ChunkSection {
                 storage.writeToCache(stream, view);
 
                 if (!hasBlock) {
-                    hasBlock = !storage.isEmpty(true);
+                    hasBlock = view == null ? !storage.isEmpty(true) : !storage.isEmptyForView(view);
                 }
             }
         } finally {
