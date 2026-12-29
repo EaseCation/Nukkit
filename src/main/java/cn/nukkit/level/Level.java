@@ -4606,6 +4606,23 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
+     * 重新排队等待所需版本或视图。区块已卸载时无法排队，必须答复失败，否则协议层会一直认为这一列仍在处理。
+     */
+    private void retrySubChunks(int x, int z, Player player, int dimension) {
+        if (!this.requestSubChunks(x, z, player, dimension)) {
+            player.onSubChunkRequestFail(dimension, x, z);
+        }
+    }
+
+    /**
+     * 玩家在本世界请求的这一列子区块是否仍未答复。
+     */
+    public boolean hasPendingSubChunkRequest(Player player, long index) {
+        Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.get(index);
+        return loaders != null && loaders.containsKey(player.getLoaderId());
+    }
+
+    /**
      * 玩家离开本世界时立即答复尚未完成的子区块请求。
      * 本世界之后不会再向其投递，而协议层会把新世界同坐标的请求并入未答复的旧请求，不答复会让新世界的这一列一直缺失。
      */
@@ -4749,7 +4766,7 @@ public class Level implements ChunkManager, Metadatable {
                     ChunkCachedData cachedData = getPlayerChunkData(player, columnData);
                     ChunkPacketCache packetCache = cachedData == null ? null : cachedData.getPacketCache();
                     if (packetCache == null || !packetCache.hasRequested(blockVersion)) {
-                        forEachCurrentChunkDimension(player, pair.right(), dimension -> requestSubChunks(x, z, player, dimension));
+                        forEachCurrentChunkDimension(player, pair.right(), dimension -> retrySubChunks(x, z, player, dimension));
                         continue;
                     }
 
@@ -4805,7 +4822,7 @@ public class Level implements ChunkManager, Metadatable {
                 ChunkCachedData cachedData = getPlayerChunkData(player, columnData);
                 ChunkPayloads playerPayloads = cachedData == columnData ? payloads : blockViewPayloads;
                 if (cachedData == null || !playerPayloads.fullChunkPayloads().containsKey(blockVersion)) {
-                    forEachCurrentChunkDimension(player, pair.right(), dimension -> requestSubChunks(x, z, player, dimension));
+                    forEachCurrentChunkDimension(player, pair.right(), dimension -> retrySubChunks(x, z, player, dimension));
                     continue;
                 }
 

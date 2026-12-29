@@ -1002,9 +1002,6 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Level oldLevel = this.level;
         if (super.switchLevel(targetLevel)) {
             this.blockViewLevel = null;
-            if (oldLevel != null) {
-                oldLevel.cancelSubChunkRequests(this);
-            }
             this.advanceMovementEpoch();
             // Remove old chunks
             for (long index : new LongArrayList(this.usedChunks.keySet())) {
@@ -1016,6 +1013,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             targetLevel.onPlayerAdd(this);
 
             this.usedChunks = new Long2BooleanOpenHashMap();
+
+            if (oldLevel != null) {
+                // 答复会触发发包事件，必须在两个世界的加载记录都更新之后进行
+                oldLevel.cancelSubChunkRequests(this);
+                if (this.closed || this.level != targetLevel) {
+                    return true;
+                }
+            }
 
             if (this.onLevelSwitch(oldLevel, targetLevel)) {
                 return true;

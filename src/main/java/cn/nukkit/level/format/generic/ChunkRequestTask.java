@@ -127,21 +127,37 @@ public class ChunkRequestTask extends AsyncTask<Void> {
         try {
             ChunkSection[] sections = chunk.getSections();
             boolean encodeView = !blockViewVersions.isEmpty();
-            boolean unchangedByView = encodeView && isUnchangedByView(sections);
-
-            ColumnData column = reusableData == null || encodeView && !unchangedByView ? encodeColumn(sections) : null;
-            EncodedChunk original = reusableData == null ? encodeChunk(sections, column, heightmap, null, requestedVersions) : new EncodedChunk(reusableData, null);
+            // 任务开始前区块已被修改时，旧编码不能再发给修改之后才请求的玩家
+            boolean reusable = reusableData != null && chunk.getNetworkRevision() == networkRevision;
+            ColumnData column = reusable ? null : encodeColumn(sections);
+            EncodedChunk original = reusable ? new EncodedChunk(reusableData, null) : encodeChunk(sections, column, heightmap, null, requestedVersions);
             payloads = original.payloads();
             if (!encodeView) {
                 chunkCachedData = original.data();
                 return;
             }
 
-            EncodedChunk replaced = unchangedByView ? original : encodeChunk(sections, column, createViewHeightmap(sections), blockView, blockViewVersions);
+            EncodedChunk replaced = encodeBlockView(sections, column, original);
             blockViewPayloads = replaced.payloads();
             chunkCachedData = original.data().withBlockView(blockView, replaced.data());
         } catch (Exception e) {
             log.warn("Chunk network serialization failed: [{},{}] {}", chunkX, chunkZ, level.getFolderName(), e);
+        }
+    }
+
+    /**
+     * 备用视图编码失败时退回原版数据，不影响同一列的其他玩家。区块下次变化后会重新编码。
+     */
+    private EncodedChunk encodeBlockView(ChunkSection[] sections, @Nullable ColumnData column, EncodedChunk original) {
+        try {
+            // 区块可能在编码期间被修改，必须在原版编码之后判断，否则刚放下的方块会以原样进入视图数据
+            if (isUnchangedByView(sections)) {
+                return original;
+            }
+            return encodeChunk(sections, column == null ? encodeColumn(sections) : column, createViewHeightmap(sections), blockView, blockViewVersions);
+        } catch (Exception e) {
+            log.error("Block view serialization failed, original blocks will be sent: [{},{}] {}", chunkX, chunkZ, level.getFolderName(), e);
+            return original;
         }
     }
 

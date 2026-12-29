@@ -245,25 +245,92 @@ class PlayerBlockViewTest {
     }
 
     @Test
-    void encodingFailureSettlesColumnAndAllowsRetry() throws Exception {
+    void viewEncodingFailureFallsBackToOriginalForWholeColumn() throws Exception {
         Mapping mapping = new Mapping(DIAMOND, GOLD);
         Fixture fixture = new Fixture(true, mapping);
+        Player original = fixture.join(1, false, VERSION);
         Player simplified = fixture.join(2, true, VERSION);
         mapping.fail = true;
+        fixture.requestAll(original);
         fixture.requestAll(simplified);
         fixture.process();
         fixture.completeTask();
 
+        ChunkCachedData expected = encodeAlone(createChunk(Block.DIAMOND_BLOCK));
+        assertSameContent(expected, chunkData(original, 1));
+        assertSameContent(expected, chunkData(simplified, 1));
+        assertSameContent(expected, subChunkData(simplified, 1));
         fixture.assertIdle();
-        assertFalse(simplified.usedChunks.containsKey(INDEX));
-        verify(simplified).onSubChunkRequestFail(0, X, Z);
 
         mapping.fail = false;
+        fixture.chunk.setChanged();
         fixture.requestAll(simplified);
         fixture.process();
         fixture.completeTask();
-        assertSameContent(encodeAlone(createChunk(Block.GOLD_BLOCK)), chunkData(simplified, 1));
+        assertSameContent(encodeAlone(createChunk(Block.GOLD_BLOCK)), chunkData(simplified, 2));
         fixture.assertIdle();
+    }
+
+    @Test
+    void changeBeforeEncodingNeverSendsReusedOldContent() throws Exception {
+        Fixture fixture = new Fixture(true, new Mapping(DIAMOND, GOLD));
+        fixture.requestAll(fixture.join(1, false, VERSION));
+        fixture.process();
+        fixture.completeTask();
+
+        fixture.requestAll(fixture.join(2, true, VERSION));
+        fixture.process();
+        setBlock(fixture.chunk, 2, 10, 2, Block.GOLD_BLOCK);
+        Player late = fixture.join(3, false, VERSION);
+        fixture.requestAll(late);
+        fixture.completeTask();
+
+        LevelDbChunk changed = createChunk(Block.DIAMOND_BLOCK);
+        setBlock(changed, 2, 10, 2, Block.GOLD_BLOCK);
+        assertSameContent(encodeAlone(changed), chunkData(late, 1));
+    }
+
+    @Test
+    void waiterMissingViewIsAnsweredWhenColumnWasUnloaded() throws Exception {
+        for (boolean cacheChunks : new boolean[]{true, false}) {
+            Fixture fixture = new Fixture(cacheChunks, new Mapping(DIAMOND, GOLD));
+            fixture.requestAll(fixture.join(1, false, VERSION));
+            fixture.process();
+            Player late = fixture.join(2, true, VERSION);
+            fixture.requestAll(late);
+            when(fixture.chunk.getProvider().getChunk(X, Z, false)).thenReturn(null);
+            fixture.completeTask();
+
+            verify(late, times(1)).onSubChunkRequestFail(0, X, Z);
+            assertTrue(fixture.subChunkSendQueue.isEmpty());
+        }
+    }
+
+    @Test
+    void pendingSubChunksAreAnsweredOnlyAfterOldLevelIsReleased() throws Exception {
+        Fixture old = new Fixture(true, null);
+        Fixture target = new Fixture(true, null);
+        Player player = realPlayer(old);
+        player.usedChunks.put(INDEX, true);
+        old.level.registerChunkLoader(player, X, Z, false);
+        assertTrue(old.level.requestSubChunks(X, Z, player, 0));
+        assertTrue(old.level.hasPendingSubChunkRequest(player, INDEX));
+        assertFalse(old.level.hasPendingSubChunkRequest(player, INDEX + 1));
+
+        boolean[] answered = {false};
+        doAnswer(call -> {
+            // 发包监听器可能在此关闭玩家或再次传送，旧世界不能再持有该玩家
+            assertTrue(player.usedChunks.isEmpty());
+            assertFalse(old.level.isChunkInUse(X, Z));
+            answered[0] = true;
+            player.closed = true;
+            return null;
+        }).when(player).onSubChunkRequestFail(0, X, Z);
+
+        assertTrue(player.switchLevel(target.level));
+        assertTrue(answered[0]);
+        assertFalse(old.level.hasPendingSubChunkRequest(player, INDEX));
+        verify(player, never()).onLevelSwitch(any(), any());
     }
 
     @Test
@@ -287,6 +354,36 @@ class PlayerBlockViewTest {
         ChunkCachedData view = fixture.encodeForView();
         assertSame(fixture.chunk.getCachedData().getPacketCache(), view.getPacketCache());
         assertSame(fixture.chunk.getCachedData().getBlobCache(), view.getBlobCache());
+    }
+
+    @Test
+    void blockPlacedWhileViewIsCheckedNeverLeaksOriginalIntoView() throws Exception {
+        LevelDbChunk chunk = createChunk(Block.GOLD_BLOCK);
+        BlockView view = new BlockView() {
+            private boolean placed;
+
+            @Override
+            public int remap(int fullId) {
+                // 检查到高处区段时，已检查过的低处区段里放下了需要替换的方块
+                if (fullId == GOLD && !placed) {
+                    placed = true;
+                    setBlock(chunk, 3, 10, 3, Block.DIAMOND_BLOCK);
+                }
+                return fullId == DIAMOND ? GLASS : fullId;
+            }
+
+            @Override
+            public String getName() {
+                return "racing";
+            }
+        };
+        Fixture fixture = new Fixture(true, view, chunk);
+        Player player = fixture.join(1, true, VERSION);
+        fixture.requestAll(player);
+        fixture.process();
+        fixture.completeTask();
+
+        assertSameContent(encodeAlone(createChunk(Block.GOLD_BLOCK)), chunkData(player, 1));
     }
 
     @Test
@@ -587,6 +684,8 @@ class PlayerBlockViewTest {
             setField(level, "playerLoaders", new Long2ObjectOpenHashMap<>());
             setField(level, "loaders", new Int2ObjectOpenHashMap<>());
             setField(level, "loaderCounter", new Int2IntOpenHashMap());
+            setField(level, "unloadQueue", new Long2IntOpenHashMap());
+            setField(level, "chunkTickList", new Long2IntOpenHashMap());
             setField(level, "chunkSendQueue", chunkSendQueue);
             setField(level, "subChunkSendQueue", subChunkSendQueue);
             setField(level, "chunkSendTasks", chunkSendTasks);
@@ -599,6 +698,7 @@ class PlayerBlockViewTest {
             doReturn(chunk).when(level).getChunk(X, Z);
             doReturn(chunk).when(level).getChunk(X, Z, false);
             doReturn(new Long2ObjectOpenHashMap<>()).when(level).getChunkEntities(anyInt(), anyInt());
+            doReturn(false).when(level).isSpawnChunk(anyInt(), anyInt());
             doNothing().when(level).addEntity(any());
             doNothing().when(level).removeEntity(any());
             doNothing().when(level).onPlayerAdd(any());
