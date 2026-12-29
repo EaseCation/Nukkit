@@ -2,6 +2,7 @@ package cn.nukkit.level.format.anvil.util;
 
 import cn.nukkit.block.Block;
 import cn.nukkit.block.Blocks;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.GlobalBlockPalette;
 import cn.nukkit.level.GlobalBlockPaletteInterface;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
@@ -10,7 +11,9 @@ import cn.nukkit.utils.BinaryStream;
 import com.google.common.base.Preconditions;
 import lombok.extern.log4j.Log4j2;
 
+import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.NoSuchElementException;
 import java.util.function.IntFunction;
 
 @Log4j2
@@ -102,12 +105,32 @@ public class BlockStorage {
     }
 
     public void writeTo(BinaryStream stream, StaticVersion version) {
+        writeTo(stream, version, null);
+    }
+
+    /**
+     * 写出前按方块视图替换方块；视图为空时不替换。
+     */
+    public void writeTo(BinaryStream stream, StaticVersion version, @Nullable BlockView view) {
         GlobalBlockPaletteInterface palette = GlobalBlockPalette.getStaticBlockPalette(version);
         int airBlockRuntimeId = palette.getOrCreateRuntimeId0(Block.AIR, 0);
         PalettedSubChunkStorage storage = PalettedSubChunkStorage.ofBlock(airBlockRuntimeId);
         for (int i = 0; i < SECTION_SIZE; i++) {
             int id = blockIds[i] & 0xff;
             int meta = blockData.get(i);
+
+            if (view != null) {
+                int fullId = Block.getFullId(id, meta);
+                int mapped = view.remap(fullId);
+                if (mapped != fullId) {
+                    try {
+                        storage.set(i, palette.getOrCreateRuntimeId0(Block.getIdFromFullId(mapped), Block.getDamageFromFullId(mapped)));
+                        continue;
+                    } catch (NoSuchElementException e) {
+                        // 视图目标在该协议版本中不存在，退回原方块
+                    }
+                }
+            }
 
             int runtimeId;
             try {
@@ -150,16 +173,30 @@ public class BlockStorage {
      * @return all air
      */
     public boolean writeToCache(BinaryStream stream, IntFunction<String> blockIdToName) {
+        return writeToCache(stream, (BlockView) null);
+    }
+
+    /**
+     * 写出客户端缓存格式前按方块视图替换方块；视图为空时不替换。
+     * @return all air（按替换后的方块判断）
+     */
+    public boolean writeToCache(BinaryStream stream, @Nullable BlockView view) {
         PalettedSubChunkStorage storage = PalettedSubChunkStorage.ofBlock(Block.AIR);
         int airCount = 0;
         for (int i = 0; i < SECTION_SIZE; i++) {
             int blockId = blockIds[i] & 0xff;
+            // 不替换时保持 Anvil 既有的缓存编码，视图只接受标准完整方块 ID
+            int fullId = blockId << 4 | blockData.get(i);
+            if (view != null) {
+                fullId = view.remap(Block.getFullId(blockId, blockData.get(i)));
+                blockId = Block.getIdFromFullId(fullId);
+            }
             if (blockId == Block.AIR) {
                 ++airCount;
             }
-            storage.set(i, blockId << 4 | blockData.get(i));
+            storage.set(i, fullId);
         }
-        storage.writeToCache(stream, blockIdToName);
+        storage.writeToCache(stream);
         return airCount == SECTION_SIZE;
     }
 

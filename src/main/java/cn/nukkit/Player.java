@@ -260,6 +260,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public Long2BooleanMap usedChunks = new Long2BooleanOpenHashMap();
 
+    @Nullable
+    private BlockView blockView;
+    /**
+     * {@link #blockView} 是为哪个世界选择的，为空时表示尚未选择
+     */
+    @Nullable
+    private Level blockViewLevel;
+
     protected int chunkLoadCount = 0;
     protected Long2IntMap loadQueue = new Long2IntOpenHashMap();
     protected int nextChunkOrderRun = 5;
@@ -974,10 +982,26 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.setDataProperty(new StringEntityData(Entity.DATA_INTERACTIVE_TAG, this.buttonText));
     }
 
+    /**
+     * 本玩家在当前世界看到的方块视图。进入世界后首次调用时选择一次，停留期间不再改变，重新进入时重新选择。
+     * 选择依据可能在登录事件中才恢复，不要在此之前调用。只能在主线程调用。
+     *
+     * @return 为空时看到原方块
+     */
+    @Nullable
+    public BlockView getBlockView() {
+        if (this.blockViewLevel != this.level) {
+            this.blockView = this.level == null ? null : this.level.selectBlockView(this);
+            this.blockViewLevel = this.level;
+        }
+        return this.blockView;
+    }
+
     @Override
     protected boolean switchLevel(Level targetLevel) {
         Level oldLevel = this.level;
         if (super.switchLevel(targetLevel)) {
+            this.blockViewLevel = null;
             if (oldLevel != null) {
                 oldLevel.cancelSubChunkRequests(this);
             }

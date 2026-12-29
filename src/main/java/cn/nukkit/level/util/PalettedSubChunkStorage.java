@@ -5,6 +5,7 @@ import cn.nukkit.block.BlockID;
 import cn.nukkit.block.BlockSerializer;
 import cn.nukkit.block.BlockUpgrader;
 import cn.nukkit.block.Blocks;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.biome.BiomeID;
 import cn.nukkit.math.BlockVector3;
 import cn.nukkit.nbt.NBTIO;
@@ -232,15 +233,74 @@ public class PalettedSubChunkStorage {
         }
     }
 
+    /**
+     * 调色板中可能有已不再使用的条目，因此返回 false 不代表一定有方块被替换。
+     */
+    public boolean isUnchangedBy(BlockView view) {
+        for (int i = 0; i < this.palette.size(); i++) {
+            int fullId = this.palette.getInt(i);
+            if (view.remap(fullId) != fullId) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public boolean changesLightBlocking(BlockView view) {
+        for (int i = 0; i < this.palette.size(); i++) {
+            int fullId = this.palette.getInt(i);
+            int mapped = view.remap(fullId);
+            if (mapped != fullId && blocksLight(mapped) != blocksLight(fullId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean blocksLight(int fullId) {
+        int id = Block.getIdFromFullId(fullId);
+        return id != BlockID.AIR && Block.lightBlocking[id];
+    }
+
+    /**
+     * 按替换后的方块判断是否全为空气。
+     */
+    public boolean isEmptyForView(BlockView view) {
+        boolean removed = false;
+        boolean retained = false;
+        for (int i = 0; i < this.palette.size(); i++) {
+            int fullId = this.palette.getInt(i);
+            if (Block.getIdFromFullId(view.remap(fullId)) != BlockID.AIR) {
+                retained = true;
+            } else if (Block.getIdFromFullId(fullId) != BlockID.AIR) {
+                removed = true;
+            }
+        }
+        if (!removed || !retained) {
+            return !retained;
+        }
+        // 只有部分方块被清空时，才需要排除调色板中已经不再使用的条目
+        for (int i = 0; i < SIZE; i++) {
+            if (Block.getIdFromFullId(view.remap(this.get(i))) != BlockID.AIR) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void writeToCache(BinaryStream stream) {
         writeToCache(stream, Blocks::getBlockFullNameById);
     }
 
     public void writeToCache(BinaryStream stream, IntFunction<String> blockIdToName) {
-        if (blockIdToName == null) {
-            blockIdToName = Blocks::getBlockFullNameById;
-        }
+        writeToCache(stream, (BlockView) null);
+    }
 
+    /**
+     * 写出客户端缓存格式，调色板条目按方块视图替换；视图为空时不替换。
+     * 替换后调色板可能出现重复条目，客户端按索引取值，不受影响。
+     */
+    public void writeToCache(BinaryStream stream, @Nullable BlockView view) {
         BitArrayVersion version = bitArray.getVersion();
         stream.putByte((byte) getPaletteHeader(version, false));
         if (version == BitArrayVersion.EMPTY) {
@@ -258,6 +318,9 @@ public class PalettedSubChunkStorage {
         List<CompoundTag> tagList = new ObjectArrayList<>();
         for (int i = 0; i < this.palette.size(); i++) {
             int fullId = this.palette.getInt(i);
+            if (view != null) {
+                fullId = view.remap(fullId);
+            }
             tagList.add(BlockSerializer.serializeRuntime(fullId));
         }
         try {
