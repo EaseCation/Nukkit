@@ -1018,7 +1018,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 // 答复会触发发包事件，必须在两个世界的加载记录都更新之后进行
                 oldLevel.cancelSubChunkRequests(this);
                 if (this.closed || this.level != targetLevel) {
-                    return true;
+                    // 期间已关闭或再次换世界，调用方不能继续写入本次的坐标
+                    return false;
                 }
             }
 

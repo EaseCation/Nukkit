@@ -7,6 +7,7 @@ import cn.nukkit.level.Dimension;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.HeightRange;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.Position;
 import cn.nukkit.level.biome.BiomeNetworkManager;
 import cn.nukkit.level.biome.Biomes;
 import cn.nukkit.level.biome.CustomBiome;
@@ -327,7 +328,9 @@ class PlayerBlockViewTest {
             return null;
         }).when(player).onSubChunkRequestFail(0, X, Z);
 
-        assertTrue(player.switchLevel(target.level));
+        player.x = 5;
+        assertFalse(player.setPosition(new Position(100, 64, 100, target.level)));
+        assertEquals(5, player.x, "An aborted switch must not write its coordinates");
         assertTrue(answered[0]);
         assertFalse(old.level.hasPendingSubChunkRequest(player, INDEX));
         verify(player, never()).onLevelSwitch(any(), any());
