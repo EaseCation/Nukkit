@@ -4615,33 +4615,13 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     /**
-     * 玩家在本世界请求的这一列子区块是否仍未答复。
+     * 玩家离开本世界后移除其在这一列的等待记录，由持有请求的接入层负责答复客户端。
+     * 不移除时，玩家很快返回本世界，旧请求会以旧维度消费新的请求。
      */
-    public boolean hasPendingSubChunkRequest(Player player, long index) {
+    public void removeSubChunkRequest(Player player, long index) {
         Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.get(index);
-        return loaders != null && loaders.containsKey(player.getLoaderId());
-    }
-
-    /**
-     * 玩家离开本世界时立即答复尚未完成的子区块请求。
-     * 本世界之后不会再向其投递，而协议层会把新世界同坐标的请求并入未答复的旧请求，不答复会让新世界的这一列一直缺失。
-     */
-    public void cancelSubChunkRequests(Player player) {
-        int loaderId = player.getLoaderId();
-        Long2ObjectMap<IntSet> cancelled = new Long2ObjectOpenHashMap<>();
-        for (Long2ObjectMap.Entry<Int2ObjectMap<Pair<Player, IntSet>>> entry : this.subChunkSendQueue.long2ObjectEntrySet()) {
-            Pair<Player, IntSet> pair = entry.getValue().remove(loaderId);
-            if (pair != null) {
-                cancelled.put(entry.getLongKey(), pair.right());
-            }
-        }
-        // 发包会触发插件事件，遍历队列期间不能直接通知
-        for (Long2ObjectMap.Entry<IntSet> entry : cancelled.long2ObjectEntrySet()) {
-            int x = getHashX(entry.getLongKey());
-            int z = getHashZ(entry.getLongKey());
-            for (int dimension : entry.getValue()) {
-                player.onSubChunkRequestFail(dimension, x, z);
-            }
+        if (loaders != null) {
+            loaders.remove(player.getLoaderId());
         }
     }
 

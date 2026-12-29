@@ -314,9 +314,6 @@ class PlayerBlockViewTest {
         Player player = realPlayer(old);
         player.usedChunks.put(INDEX, true);
         old.level.registerChunkLoader(player, X, Z, false);
-        assertTrue(old.level.requestSubChunks(X, Z, player, 0));
-        assertTrue(old.level.hasPendingSubChunkRequest(player, INDEX));
-        assertFalse(old.level.hasPendingSubChunkRequest(player, INDEX + 1));
 
         boolean[] answered = {false};
         doAnswer(call -> {
@@ -326,13 +323,12 @@ class PlayerBlockViewTest {
             answered[0] = true;
             player.closed = true;
             return null;
-        }).when(player).onSubChunkRequestFail(0, X, Z);
+        }).when(player).cancelSubChunkRequests(old.level);
 
         player.x = 5;
         assertFalse(player.setPosition(new Position(100, 64, 100, target.level)));
         assertEquals(5, player.x, "An aborted switch must not write its coordinates");
         assertTrue(answered[0]);
-        assertFalse(old.level.hasPendingSubChunkRequest(player, INDEX));
         verify(player, never()).onLevelSwitch(any(), any());
     }
 
@@ -496,7 +492,7 @@ class PlayerBlockViewTest {
             old.process();
 
             assertTrue(player.switchLevel(target.level));
-            verify(player).onSubChunkRequestFail(0, X, Z);
+            verify(player).cancelSubChunkRequests(old.level);
 
             // 新世界同坐标的请求仍在等待时，旧任务完成
             player.usedChunks.put(INDEX, false);
@@ -518,7 +514,7 @@ class PlayerBlockViewTest {
                 verify(player).sendChunk(eq(0), eq(X), eq(Z), anyInt(), any(), any(byte[].class), any(byte[].class));
                 verify(player).sendSubChunks(eq(0), eq(X), eq(Z), anyInt(), any(), any(), any(), any());
             }
-            verify(player, times(1)).onSubChunkRequestFail(anyInt(), anyInt(), anyInt());
+            verify(player, never()).onSubChunkRequestFail(anyInt(), anyInt(), anyInt());
         }
     }
 

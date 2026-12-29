@@ -124,7 +124,7 @@ class SubChunkRequestLivenessTest {
     }
 
     @Test
-    void leavingLevelAnswersPendingRequestOnceAndIgnoresLaterSettlement() throws Exception {
+    void removedRequestIsNeverSettledEvenAfterReturning() throws Exception {
         int chunkX = 6;
         int chunkZ = 2;
         Level level = mock(Level.class, CALLS_REAL_METHODS);
@@ -139,14 +139,11 @@ class SubChunkRequestLivenessTest {
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(mock(BaseFullChunk.class));
 
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 0));
-        when(player.getLevel()).thenReturn(mock(Level.class));
-        level.cancelSubChunkRequests(player);
-        verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
-
-        // 旧世界的任务随后失败，不能再次答复，否则会误结算新世界同坐标的请求
+        // 离开后又很快返回，旧任务随后才结束，不能误结算返回后同坐标的新请求
+        level.removeSubChunkRequest(player, Level.chunkHash(chunkX, chunkZ));
         chunkSendTasks.add(Level.chunkHash(chunkX, chunkZ));
         level.chunkRequestFailureCallback(chunkX, chunkZ);
-        verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
+        verify(player, never()).onSubChunkRequestFail(anyInt(), anyInt(), anyInt());
         assertTrue(chunkSendTasks.isEmpty());
         assertTrue(chunkSendQueue.isEmpty());
         assertTrue(subChunkSendQueue.isEmpty());

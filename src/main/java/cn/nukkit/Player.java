@@ -1016,7 +1016,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
             if (oldLevel != null) {
                 // 答复会触发发包事件，必须在两个世界的加载记录都更新之后进行
-                oldLevel.cancelSubChunkRequests(this);
+                this.cancelSubChunkRequests(oldLevel);
                 if (this.closed || this.level != targetLevel) {
                     // 期间已关闭或再次换世界，调用方不能继续写入本次的坐标
                     return false;
@@ -8220,6 +8220,19 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processSubChunkRequest() {
+    }
+
+    /**
+     * 离开世界后结算全部尚未答复的子区块请求，包括还没有提交给世界的。由持有请求状态的接入层实现。
+     */
+    protected void cancelSubChunkRequests(Level oldLevel) {
+    }
+
+    /**
+     * 客户端请求的这一列子区块是否仍未答复，包括还没有提交给世界的。
+     */
+    public boolean hasPendingSubChunkRequest(long index) {
+        return false;
     }
 
     protected boolean onLevelSwitch(Level oldLevel, Level newLevel) {
