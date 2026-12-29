@@ -590,11 +590,15 @@ class PlayerChunkStreamingTest {
         player.usedChunks = new Long2BooleanOpenHashMap();
         player.usedChunks.put(Level.chunkHash(3, 4), false);
         when(player.getLoaderId()).thenReturn(9);
+        when(player.getLevel()).thenReturn(level);
         when(player.isConnected()).thenReturn(true);
         when(player.isMainThreadInputEnabled()).thenReturn(false);
         when(player.getBlockVersion()).thenReturn(StaticVersion.V1_21_40);
         when(player.isSubChunkRequestAvailable()).thenReturn(false);
         when(player.getProtocol()).thenReturn(748);
+        // 与真实 sendChunk 一样，投递后标记该列已发送
+        doAnswer(call -> player.usedChunks.put(Level.chunkHash(3, 4), true)).when(player)
+                .sendChunk(anyInt(), anyInt(), anyInt(), anyInt(), any(), any(DataPacket.class));
 
         // Cache disabled -> falls back to queue.
         level.setCacheChunks(false);

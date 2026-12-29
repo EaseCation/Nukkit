@@ -978,6 +978,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     protected boolean switchLevel(Level targetLevel) {
         Level oldLevel = this.level;
         if (super.switchLevel(targetLevel)) {
+            if (oldLevel != null) {
+                oldLevel.cancelSubChunkRequests(this);
+            }
             this.advanceMovementEpoch();
             // Remove old chunks
             for (long index : new LongArrayList(this.usedChunks.keySet())) {

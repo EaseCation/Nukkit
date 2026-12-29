@@ -2,6 +2,7 @@ package cn.nukkit.level;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.format.Chunk;
 import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
@@ -15,6 +16,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -64,6 +66,7 @@ class SubChunkRequestLivenessTest {
         setField(level, "subChunkSendQueue", subChunkSendQueue);
         setField(level, "chunkSendTasks", chunkSendTasks);
         when(player.getLoaderId()).thenReturn(7);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(52, 29, false)).thenReturn(null);
 
         assertFalse(level.requestSubChunks(52, 29, player, 0));
@@ -93,6 +96,7 @@ class SubChunkRequestLivenessTest {
         setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
 
         when(player.getLoaderId()).thenReturn(17);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(chunkX, chunkZ, false)).thenAnswer(invocation -> chunks.get(index));
         when(provider.requestChunkTask(chunkX, chunkZ)).thenReturn(null);
 
@@ -120,6 +124,68 @@ class SubChunkRequestLivenessTest {
     }
 
     @Test
+    void leavingLevelAnswersPendingRequestOnceAndIgnoresLaterSettlement() throws Exception {
+        int chunkX = 6;
+        int chunkZ = 2;
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        LevelProvider provider = mock(LevelProvider.class);
+        Player player = mock(Player.class);
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+        LongSet chunkSendTasks = new LongOpenHashSet();
+        setLevelRuntimeFields(level, mock(Server.class), provider, new ConcurrentHashMap<>(), chunkSendQueue, subChunkSendQueue, chunkSendTasks);
+        when(player.getLoaderId()).thenReturn(19);
+        when(player.getLevel()).thenReturn(level);
+        when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(mock(BaseFullChunk.class));
+
+        assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 0));
+        when(player.getLevel()).thenReturn(mock(Level.class));
+        level.cancelSubChunkRequests(player);
+        verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
+
+        // 旧世界的任务随后失败，不能再次答复，否则会误结算新世界同坐标的请求
+        chunkSendTasks.add(Level.chunkHash(chunkX, chunkZ));
+        level.chunkRequestFailureCallback(chunkX, chunkZ);
+        verify(player, times(1)).onSubChunkRequestFail(0, chunkX, chunkZ);
+        assertTrue(chunkSendTasks.isEmpty());
+        assertTrue(chunkSendQueue.isEmpty());
+        assertTrue(subChunkSendQueue.isEmpty());
+    }
+
+    @Test
+    void completedTaskIsNotDeliveredToPlayerInAnotherLevel() throws Exception {
+        int chunkX = 6;
+        int chunkZ = 2;
+        long index = Level.chunkHash(chunkX, chunkZ);
+        Level level = mock(Level.class, CALLS_REAL_METHODS);
+        Player player = mock(Player.class);
+        Long2ObjectMap<Int2ObjectMap<Pair<Player, IntSet>>> chunkSendQueue = new Long2ObjectOpenHashMap<>();
+        LongSet chunkSendTasks = new LongOpenHashSet();
+        setLevelRuntimeFields(level, mock(Server.class), mock(LevelProvider.class), new ConcurrentHashMap<>(), chunkSendQueue, new Long2ObjectOpenHashMap<>(), chunkSendTasks);
+        when(player.getLoaderId()).thenReturn(19);
+        when(player.isConnected()).thenReturn(true);
+        when(player.isMainThreadInputEnabled()).thenReturn(false);
+        when(player.getBlockVersion()).thenReturn(StaticVersion.V1_21_40);
+        when(player.getProtocol()).thenReturn(748);
+        when(player.getLevel()).thenReturn(level);
+        // 新世界也在等待同坐标的区块
+        player.usedChunks = new Long2BooleanOpenHashMap();
+        player.usedChunks.put(index, false);
+
+        level.requestChunk(chunkX, chunkZ, player, 0);
+        chunkSendTasks.add(index);
+        when(player.getLevel()).thenReturn(mock(Level.class));
+        ChunkCachedData data = new ChunkCachedData(0, new byte[0], new byte[0][], new boolean[0], null, null, 0);
+        level.chunkRequestCallback(0, chunkX, chunkZ, data, Map.of(StaticVersion.V1_21_40, new byte[0]), new byte[0], new byte[0], Map.of());
+
+        verify(player, never()).sendChunk(anyInt(), anyInt(), anyInt(), anyInt(), any(ChunkCachedData.class), any(byte[].class), any(byte[].class));
+        assertFalse(player.usedChunks.get(index));
+        assertTrue(player.usedChunks.containsKey(index));
+        assertTrue(chunkSendTasks.isEmpty());
+        assertTrue(chunkSendQueue.isEmpty());
+    }
+
+    @Test
     void repeatedActualUnloadsSettleEveryColumn() throws Exception {
         int width = 12;
         int height = 12;
@@ -136,6 +202,7 @@ class SubChunkRequestLivenessTest {
         setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
 
         when(player.getLoaderId()).thenReturn(23);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(anyInt(), anyInt(), anyBoolean())).thenAnswer(invocation ->
                 chunks.get(Level.chunkHash(invocation.getArgument(0), invocation.getArgument(1))));
         when(provider.requestChunkTask(anyInt(), anyInt())).thenReturn(null);
@@ -179,6 +246,7 @@ class SubChunkRequestLivenessTest {
         setField(level, "subChunkSendQueue", subChunkSendQueue);
         setField(level, "chunkSendTasks", chunkSendTasks);
         when(player.getLoaderId()).thenReturn(29);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(mock(BaseFullChunk.class));
 
         assertTrue(level.requestSubChunks(chunkX, chunkZ, player, 2));
@@ -216,6 +284,7 @@ class SubChunkRequestLivenessTest {
 
         when(server.getScheduler()).thenReturn(scheduler);
         when(player.getLoaderId()).thenReturn(31);
+        when(player.getLevel()).thenReturn(level);
         when(player.isConnected()).thenReturn(true);
         when(player.getBlockVersion()).thenReturn(GlobalBlockPaletteInterface.StaticVersion.V1_26_20);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(chunk);
@@ -258,6 +327,7 @@ class SubChunkRequestLivenessTest {
         setLevelRuntimeFields(level, server, provider, chunks, chunkSendQueue, subChunkSendQueue, chunkSendTasks);
 
         when(player.getLoaderId()).thenReturn(37);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(chunk);
         when(provider.requestChunkTask(chunkX, chunkZ)).thenThrow(new IllegalStateException("forced task creation failure"));
 
@@ -291,6 +361,7 @@ class SubChunkRequestLivenessTest {
 
         when(server.getScheduler()).thenReturn(scheduler);
         when(player.getLoaderId()).thenReturn(41);
+        when(player.getLevel()).thenReturn(level);
         when(provider.getChunk(chunkX, chunkZ, false)).thenReturn(chunk);
         when(provider.requestChunkTask(chunkX, chunkZ)).thenReturn(task);
         when(scheduler.scheduleAsyncTask(isNull(), same(task)))

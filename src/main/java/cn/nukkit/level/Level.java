@@ -4272,22 +4272,14 @@ public class Level implements ChunkManager, Metadatable {
     }
 
     private boolean isCurrentChunkDimension(Player player, int dimension) {
-        return !player.isMainThreadInputEnabled()
-                || (player.getLevel() == this && player.isAcceptingInputPackets()
-                && player.getDummyDimension() == dimension);
+        return player.getLevel() == this
+                && (!player.isMainThreadInputEnabled()
+                || (player.isAcceptingInputPackets() && player.getDummyDimension() == dimension));
     }
 
     /** 区块构建结果可复用，但投递必须仍属于请求者当前的世界与接入状态。 */
     private boolean forEachCurrentChunkDimension(Player player, IntSet dimensions, IntConsumer action) {
         boolean delivered = false;
-        if (!player.isMainThreadInputEnabled()) {
-            IntIterator iterator = dimensions.iterator();
-            while (iterator.hasNext()) {
-                action.accept(iterator.nextInt());
-                delivered = true;
-            }
-            return delivered;
-        }
         IntIterator iterator = dimensions.iterator();
         while (iterator.hasNext()) {
             int dimension = iterator.nextInt();
@@ -4461,6 +4453,29 @@ public class Level implements ChunkManager, Metadatable {
         for (Pair<Player, IntSet> pair : loaders.values()) {
             Player player = pair.left();
             forEachCurrentChunkDimension(player, pair.right(), dimension -> player.onSubChunkRequestFail(dimension, x, z));
+        }
+    }
+
+    /**
+     * 玩家离开本世界时立即答复尚未完成的子区块请求。
+     * 本世界之后不会再向其投递，而协议层会把新世界同坐标的请求并入未答复的旧请求，不答复会让新世界的这一列一直缺失。
+     */
+    public void cancelSubChunkRequests(Player player) {
+        int loaderId = player.getLoaderId();
+        Long2ObjectMap<IntSet> cancelled = new Long2ObjectOpenHashMap<>();
+        for (Long2ObjectMap.Entry<Int2ObjectMap<Pair<Player, IntSet>>> entry : this.subChunkSendQueue.long2ObjectEntrySet()) {
+            Pair<Player, IntSet> pair = entry.getValue().remove(loaderId);
+            if (pair != null) {
+                cancelled.put(entry.getLongKey(), pair.right());
+            }
+        }
+        // 发包会触发插件事件，遍历队列期间不能直接通知
+        for (Long2ObjectMap.Entry<IntSet> entry : cancelled.long2ObjectEntrySet()) {
+            int x = getHashX(entry.getLongKey());
+            int z = getHashZ(entry.getLongKey());
+            for (int dimension : entry.getValue()) {
+                player.onSubChunkRequestFail(dimension, x, z);
+            }
         }
     }
 
