@@ -4448,7 +4448,6 @@ public class Level implements ChunkManager, Metadatable {
                 continue;
             }
             boolean requestFullChunk = false;
-            boolean requestSubChunks = false;
             int x = getHashX(index);
             int z = getHashZ(index);
             BaseFullChunk chunk = getChunk(x, z);
@@ -4509,42 +4508,35 @@ public class Level implements ChunkManager, Metadatable {
                         this.clearPendingChunkIfUndelivered(index, x, z, player, true);
                     }
 
-                    Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.get(index);
+                    // 发包事件可能让其他玩家离开并移除等待记录，先摘除整列再投递，缺少数据的重新排队
+                    Int2ObjectMap<Pair<Player, IntSet>> loaders = this.subChunkSendQueue.remove(index);
                     if (loaders != null) {
-                        Iterator<Pair<Player, IntSet>> iterator = loaders.values().iterator();
-                        while (iterator.hasNext()) {
-                            Pair<Player, IntSet> pair = iterator.next();
+                        for (Pair<Player, IntSet> pair : loaders.values()) {
                             Player player = pair.left();
 
                             if (!player.isConnected()) {
-                                iterator.remove();
                                 continue;
                             }
 
                             StaticVersion blockVersion = player.getBlockVersion();
                             if (blockVersion == null) {
-                                iterator.remove();
                                 continue;
                             }
 
                             ChunkCachedData cachedData = getPlayerChunkData(player, columnData);
                             ChunkPacketCache packetCache = cachedData == null ? null : cachedData.getPacketCache();
                             if (packetCache == null || !packetCache.hasRequested(blockVersion)) {
-                                requestSubChunks = true;
+                                forEachCurrentChunkDimension(player, pair.right(), dimension -> retrySubChunks(x, z, player, dimension));
                                 continue;
                             }
 
                             forEachCurrentChunkDimension(player, pair.right(), dimension -> player.sendSubChunks(dimension, x, z, cachedData.getSubChunkCount(), cachedData, cachedData.getHeightMapType(), cachedData.getHeightMapData()));
-                            iterator.remove();
-                        }
-
-                        if (!requestSubChunks) {
-                            this.subChunkSendQueue.remove(index);
                         }
                     }
+                    boolean requestSubChunks = this.subChunkSendQueue.containsKey(index);
 
                     if (!requestFullChunk && !requestSubChunks) {
-                        if (entry.getValue().isEmpty() && this.subChunkSendQueue.get(index) == null
+                        if (entry.getValue().isEmpty()
                                 && needsSharedStaticPrewarm(index, columnData.getPacketCache())) {
                             requestFullChunk = true;
                         } else {

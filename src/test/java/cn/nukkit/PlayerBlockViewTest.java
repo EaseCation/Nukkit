@@ -308,6 +308,40 @@ class PlayerBlockViewTest {
     }
 
     @Test
+    void waitersLeavingDuringCachedDeliveryDoNotAffectOthers() throws Exception {
+        Fixture fixture = new Fixture(true, new Mapping(DIAMOND, GOLD));
+        List<Player> players = new ObjectArrayList<>();
+        for (int id = 1; id <= 4; id++) {
+            Player player = fixture.join(id, false, VERSION);
+            assertTrue(fixture.level.requestSubChunks(X, Z, player, 0));
+            players.add(player);
+        }
+        Player waitingView = fixture.join(5, true, VERSION);
+        assertTrue(fixture.level.requestSubChunks(X, Z, waitingView, 0));
+        // 排队之后缓存才就绪，例如同模板的另一个房间先完成了编码
+        fixture.chunk.setCachedData(encodeAlone(createChunk(Block.DIAMOND_BLOCK)));
+        List<Player> served = new ObjectArrayList<>();
+        for (Player player : players) {
+            doAnswer(call -> {
+                served.add(player);
+                for (Player other : players) {
+                    if (served.size() == 1 && other != player) {
+                        fixture.level.removeSubChunkRequest(other, INDEX);
+                        when(other.getLevel()).thenReturn(mock(Level.class));
+                    }
+                }
+                return null;
+            }).when(player).sendSubChunks(anyInt(), anyInt(), anyInt(), anyInt(), any(), any(), any());
+        }
+
+        fixture.process();
+        assertEquals(1, served.size());
+        fixture.completeTask();
+        assertSameContent(encodeAlone(createChunk(Block.GOLD_BLOCK)), subChunkData(waitingView, 1));
+        fixture.assertIdle();
+    }
+
+    @Test
     void pendingSubChunksAreAnsweredOnlyAfterOldLevelIsReleased() throws Exception {
         Fixture old = new Fixture(true, null);
         Fixture target = new Fixture(true, null);
