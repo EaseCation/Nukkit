@@ -122,7 +122,7 @@ public abstract class ObjectTree {
                         continue;
                     }
                     if (!Block.solid[level.getBlockIdAt(0, xx, yy, zz)]) {
-                        level.setBlockAt(0, xx, yy, zz, this.getLeafBlock(), this.getType());
+                        setTreeBlock(level, xx, yy, zz, this.getLeafBlock(), this.getType());
                         if (lowestLeaves == Integer.MIN_VALUE) {
                             lowestLeaves = yy;
                         }
@@ -146,7 +146,7 @@ public abstract class ObjectTree {
             int posY = y + yy;
             int blockId = level.getBlockIdAt(0, x, posY, z);
             if (this.overridable(blockId)) {
-                level.setBlockAt(0, x, posY, z, this.getTrunkBlock());
+                setTreeBlock(level, x, posY, z, this.getTrunkBlock(), 0);
                 if (lowest == Integer.MIN_VALUE) {
                     lowest = posY;
                 }
@@ -154,6 +154,10 @@ public abstract class ObjectTree {
         }
 
         return lowest;
+    }
+
+    protected void setTreeBlock(ChunkManager level, int x, int y, int z, int id, int data) {
+        level.setBlockAt(0, x, y, z, id, data);
     }
 
     protected void placeBeehive(ChunkManager level, int x, int z, RandomSource random, int lowestLeaves, int lowestLog) {
