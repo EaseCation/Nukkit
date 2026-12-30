@@ -252,6 +252,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private long actionSequence;
     private final ItemUseHandState itemUseHandState = new ItemUseHandState();
     private Item usingItemSnapshot = Items.air();
+    // 基岩主手消耗品绑定到本次使用开始时的槽位。成功结算后只保留下一口可用的来源。
+    @Nullable
+    private InventorySlotReference consumptionSource;
+    private int completedConsumptionTick = -1;
+    private boolean nextUseRequested;
 
     protected Vector3 sleeping = null;
     protected Long clientID;
@@ -406,6 +411,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void startAction() {
+        this.clearConsumption();
         this.actionSequence++;
         this.startAction = this.server.getTick();
         this.startActionInputTick = this.getInputTick();
@@ -413,6 +419,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void stopAction() {
+        this.clearConsumption();
         this.actionSequence++;
         this.startAction = -1;
         this.startActionInputTick = -1;
@@ -927,6 +934,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void setUsingItem(boolean value) {
+        this.clearConsumption();
         this.actionSequence++;
         this.startAction = value ? this.server.getTick() : -1;
         this.startActionInputTick = value ? this.getInputTick() : -1;
@@ -935,7 +943,72 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.usingItemSnapshot = value && this.itemUseHandState.isUsingOffhand()
                 ? this.inventory.getItemInHand().clone()
                 : Items.air();
+        if (value && this.inventory != null && this.tracksConsumption(this.inventory.getItemInHand())) {
+            this.consumptionSource = this.inventory.captureHeldItem();
+        }
         this.setDataFlag(DATA_FLAG_ACTION, value);
+    }
+
+    protected final boolean tracksConsumption(Item item) {
+        return (item instanceof ItemAppleGold || item instanceof ItemAppleGoldEnchanted
+                || item instanceof ItemPotion || item instanceof ItemBucketMilk)
+                && !this.isJavaClient() && !this.isOffhandItemInteraction();
+    }
+
+    private void clearConsumption() {
+        this.consumptionSource = null;
+        this.completedConsumptionTick = -1;
+        this.nextUseRequested = false;
+    }
+
+    /** 主手换槽或替换物品时，旧动作和已完成的那一口都不能授权新物品。 */
+    public void cancelConsumption() {
+        if (this.consumptionSource != null) {
+            this.setUsingItem(false);
+        }
+    }
+
+    private boolean hasCurrentConsumptionSource() {
+        return this.consumptionSource != null && this.consumptionSource.isSelectedBy(this.inventory)
+                && this.consumptionSource.isCurrent();
+    }
+
+    /** 只接受已通过协议校验的新开始信号。开始信号可能先于世界周期结算到达。 */
+    protected final void confirmNextConsumption() {
+        if (this.consumptionSource == null) {
+            return;
+        }
+        if (!this.hasCurrentConsumptionSource()) {
+            this.cancelConsumption();
+            return;
+        }
+        int duration = this.inventory.getItemInHand().getUseDuration();
+        if (this.completedConsumptionTick >= 0) {
+            // 只允许紧接首口的续吃。较晚的独立开始信号需要新的使用事务。
+            if (this.getInputTick() - this.completedConsumptionTick >= duration) {
+                this.clearConsumption();
+            } else {
+                this.setUsingItem(true);
+            }
+        } else if (this.isUsingItem() && this.getInputTick() - this.startActionInputTick >= duration - 2) {
+            this.nextUseRequested = true;
+        }
+    }
+
+    /** 活跃的消费由原槽结算，提前请求不能写回手持物品或重置计时。 */
+    protected final boolean handleActiveConsumption(Item item) {
+        if (this.consumptionSource == null || !this.isUsingItem()) {
+            return false;
+        }
+        if (!this.hasCurrentConsumptionSource() || !this.consumptionSource.getSnapshot().equalsExact(item)) {
+            this.cancelConsumption();
+            return true;
+        }
+        int ticksUsed = (int) ((System.currentTimeMillis() - this.startActionTimestamp) / 50);
+        if (ticksUsed >= item.getUseDuration() - 2) {
+            this.completeItemUse(item, ticksUsed, false);
+        }
+        return true;
     }
 
     public boolean supportsExplicitItemUseHand() {
@@ -2599,6 +2672,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private void advanceMovementEpoch() {
+        this.cancelConsumption();
         this.movementEpoch++;
         this.committedMovementClientTick = -1;
         this.clientTickMovementX = 0;
@@ -2802,7 +2876,19 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     private boolean completeItemUse(Item item, int ticksUsed, boolean explicitShieldUse, boolean continueUsing) {
-        InventorySlotReference source = (this.isMainThreadInputEnabled() || this.isServerAuthoritativeInventoryEnabled() || !continueUsing) ? this.inventory.captureHeldItem() : null;
+        boolean consuming = this.consumptionSource != null && this.completedConsumptionTick < 0;
+        if (consuming && !this.hasCurrentConsumptionSource()) {
+            this.cancelConsumption();
+            return false;
+        }
+        boolean requested = this.nextUseRequested;
+        int previousCount = item.getCount();
+        long sequence = this.actionSequence;
+        InventorySlotReference source = this.consumptionSource;
+        if (!consuming) {
+            source = this.isMainThreadInputEnabled() || this.isServerAuthoritativeInventoryEnabled() || !continueUsing
+                    ? this.inventory.captureHeldItem() : null;
+        }
         long movementEpoch = source == null ? 0 : this.getMovementEpoch();
         this.setUsingItem(false);
         if (source != null && (this.startAction != -1 || !this.isItemUseSourceCurrent(source, movementEpoch)
@@ -2813,6 +2899,22 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         boolean completed = item.onUse(this, ticksUsed);
         if (!completed) {
             this.inventory.sendContents(this);
+        }
+        if (consuming) {
+            // 结算回调可能换槽、传送、取消消费或开始新动作。只把本次实际扣减后的剩余物品交给下一口。
+            if (completed && continueUsing && this.actionSequence == sequence + 1
+                    && this.canContinueItemUse(movementEpoch) && source.isSelectedBy(this.inventory)) {
+                Item remaining = this.inventory.getItemInHand();
+                if (!remaining.isNull() && remaining.equals(item) && remaining.getCount() == previousCount - 1) {
+                    if (requested) {
+                        this.setUsingItem(true);
+                    } else {
+                        this.consumptionSource = this.inventory.captureHeldItem();
+                        this.completedConsumptionTick = this.getInputTick();
+                    }
+                }
+            }
+            return completed;
         }
         if (continueUsing && (item.canRelease() || explicitShieldUse) && !item.isNull()
                 && (source == null || (item.canContinueUsing() || explicitShieldUse)
@@ -2902,9 +3004,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
         try {
             Item item = this.inventory.getItemInHand();
+            if (this.consumptionSource != null && !this.hasCurrentConsumptionSource()) {
+                this.cancelConsumption();
+                return false;
+            }
             Item beforeUse = this.isServerAuthoritativeInventoryEnabled() ? item.clone() : null;
-            InventorySlotReference source = (this.isMainThreadInputEnabled() || this.isServerAuthoritativeInventoryEnabled() || finishBeforeBreaking) ? this.inventory.captureHeldItem() : null;
+            InventorySlotReference source = this.consumptionSource;
+            if (source == null && (this.isMainThreadInputEnabled() || this.isServerAuthoritativeInventoryEnabled() || finishBeforeBreaking)) {
+                source = this.inventory.captureHeldItem();
+            }
             long movementEpoch = source == null ? 0 : this.getMovementEpoch();
+            long actionStartSequence = this.actionSequence;
             int actionStart = this.startAction;
             long actionTimestamp = this.startActionTimestamp;
             if (this.isUsingOffhandItem() && !this.isUsingSameItem(item)) {
@@ -2934,6 +3044,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
             event.call();
             if (event.isCancelled()) {
+                if (this.consumptionSource != null && this.actionSequence == actionStartSequence) {
+                    this.cancelConsumption();
+                }
                 this.inventory.sendHeldItem(this);
                 return false;
             }
@@ -2941,12 +3054,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 return false;
             }
             if (!item.onClickAir(this, directionVector)) {
+                if (this.consumptionSource != null && this.actionSequence == actionStartSequence) {
+                    this.cancelConsumption();
+                }
                 return false;
             }
             if (!this.canContinueActiveItemUse(source, movementEpoch, actionStart, actionTimestamp)) {
                 return false;
             }
-            if (this.isSurvivalLike()) {
+            if (this.isSurvivalLike() && this.consumptionSource == null) {
                 if (beforeUse != null) {
                     if (!this.updateAuthoritativeItemUse(beforeUse, item, source)) {
                         if (source == null) {
@@ -4041,7 +4157,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         break;
                     }
                     if (inv instanceof PlayerInventory) {
+                        boolean sameActiveMainHandSlot = inv == this.inventory
+                                && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot
+                                && (this.isUsingItem() || this.completedConsumptionTick >= 0)
+                                && this.getUsingItemHand() == ItemUseHand.MAIN_HAND;
+                        long sequence = this.actionSequence;
                         boolean equipped = ((PlayerInventory) inv).equipItem(mobEquipmentPacket.hotbarSlot);
+                        // 旧路径仍派发选槽事件，同槽且物品栈未变时保留当前计时。
+                        if (this.actionSequence != sequence || sameActiveMainHandSlot && equipped
+                                && this.inventory == inv && this.inventory.getHeldItemIndex() == mobEquipmentPacket.hotbarSlot
+                                && item.equalsExact(inv.getItem(mobEquipmentPacket.hotbarSlot))) {
+                            break;
+                        }
                         if (this.isMainThreadInputEnabled() && !equipped) {
                             break;
                         }
@@ -4049,6 +4176,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                     if (!ExplicitItemUseHandPolicy.isActiveOffhandEquipmentEcho(
                             this, mobEquipmentPacket, item)) {
+                        this.cancelConsumption();
                         this.setDataFlag(DATA_FLAG_ACTION, false);
                     }
 
@@ -4842,6 +4970,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
                             switch (type) {
                                 case InventoryTransactionPacket.USE_ITEM_ACTION_CLICK_BLOCK:
+                                    this.cancelConsumption();
                                     this.setDataFlag(DATA_FLAG_ACTION, false);
 
                                     if (this.canInteract(blockVector.add(0.5, 0.5, 0.5), this.isCreative() ? MAX_REACH_DISTANCE_CREATIVE : MAX_REACH_DISTANCE_SURVIVAL)) {
@@ -5858,6 +5987,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public void kill() {
+        this.cancelConsumption();
         if (!isServerAuthoritativeInventoryEnabled()) {
             killWithInventoryMode();
             return;
@@ -6851,6 +6981,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.level.dropItem(this.add(0, 1.3, 0), item, motion, 40);
 
+        this.cancelConsumption();
         this.setDataFlag(DATA_FLAG_ACTION, false);
         return true;
     }

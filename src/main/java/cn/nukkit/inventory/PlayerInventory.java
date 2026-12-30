@@ -86,6 +86,9 @@ public class PlayerInventory extends BaseInventory {
     }
 
     public void setHeldItemIndex(int index, boolean send) {
+        if (isHotbarSlot(index) && index != this.itemInHandIndex && getHolder() instanceof Player player) {
+            player.cancelConsumption();
+        }
         if (getHolder() instanceof Player player && player.isServerAuthoritativeInventoryEnabled()) {
             setHeldItemIndexAuthoritative(index, send);
             return;
@@ -214,6 +217,9 @@ public class PlayerInventory extends BaseInventory {
 
     @Override
     public void onSlotChange(int index, Item before, Item after, boolean send) {
+        if (index == getHeldItemIndex() && getHolder() instanceof Player player) {
+            player.cancelConsumption();
+        }
         if (getHolder() instanceof Player player && player.isServerAuthoritativeInventoryEnabled()) {
             onAuthoritativeSlotChange(index, before, after, send);
             return;
