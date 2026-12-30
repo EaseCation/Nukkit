@@ -3,7 +3,9 @@ package cn.nukkit.level.format.leveldb;
 import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.block.Blocks;
+import cn.nukkit.level.BlockView;
 import cn.nukkit.level.GlobalBlockPalette;
+import cn.nukkit.level.GlobalBlockPaletteInterface;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.format.ChunkSection;
 import cn.nukkit.level.format.anvil.util.NibbleArray;
@@ -14,6 +16,7 @@ import cn.nukkit.utils.BinaryStream;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.NoSuchElementException;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -144,6 +147,11 @@ public class LevelDbSubChunk implements ChunkSection {
     }
 
     protected int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY) {
+        return fillHighestLightBlockingY(highestY, remaining, baseY, null);
+    }
+
+    @Override
+    public int fillHighestLightBlockingY(int[] highestY, int remaining, int baseY, @Nullable BlockView view) {
         if (remaining <= 0) {
             return 0;
         }
@@ -166,7 +174,8 @@ public class LevelDbSubChunk implements ChunkSection {
                         continue;
                     }
                     for (int localY = 15; localY >= 0; localY--) {
-                        int blockId = storage.get(x, localY, z) >> Block.BLOCK_META_BITS;
+                        int fullId = storage.get(x, localY, z);
+                        int blockId = Block.getIdFromFullId(view == null ? fullId : view.remap(fullId));
                         if (blockId != BlockID.AIR && Block.lightBlocking[blockId]) {
                             highestY[index] = baseY | localY;
                             if (--remaining == 0) {
@@ -463,6 +472,11 @@ public class LevelDbSubChunk implements ChunkSection {
 
     @Override
     public void writeTo(BinaryStream stream, StaticVersion version) {
+        writeTo(stream, version, null);
+    }
+
+    @Override
+    public void writeTo(BinaryStream stream, StaticVersion version, @Nullable BlockView view) {
         try {
             this.readLock.lock();
 
@@ -486,9 +500,53 @@ public class LevelDbSubChunk implements ChunkSection {
                     continue;
                 }
 
-                this.storages[i].writeTo(stream, (id) -> getStaticBlockPalette(version)
-                        .getOrCreateRuntimeId0(id >> Block.BLOCK_META_BITS, id & Block.BLOCK_META_MASK));
+                GlobalBlockPaletteInterface palette = getStaticBlockPalette(version);
+                this.storages[i].writeTo(stream, view == null
+                        ? id -> getRuntimeId(palette, id)
+                        : id -> getMappedRuntimeId(palette, id, view.remap(id)));
             }
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    private static int getRuntimeId(GlobalBlockPaletteInterface palette, int fullId) {
+        return palette.getOrCreateRuntimeId0(Block.getIdFromFullId(fullId), Block.getDamageFromFullId(fullId));
+    }
+
+    private static int getMappedRuntimeId(GlobalBlockPaletteInterface palette, int fullId, int mapped) {
+        if (mapped != fullId) {
+            try {
+                return getRuntimeId(palette, mapped);
+            } catch (NoSuchElementException e) {
+                // 视图目标在该协议版本中不存在，退回原方块，避免整个区块序列化失败
+            }
+        }
+        return getRuntimeId(palette, fullId);
+    }
+
+    @Override
+    public boolean isUnchangedBy(BlockView view) {
+        try {
+            this.readLock.lock();
+
+            for (PalettedSubChunkStorage storage : this.storages) {
+                if (storage != null && !storage.isUnchangedBy(view)) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            this.readLock.unlock();
+        }
+    }
+
+    @Override
+    public boolean changesLightBlocking(BlockView view) {
+        try {
+            this.readLock.lock();
+
+            return this.hasLayerUnsafe(0) && this.storages[0].changesLightBlocking(view);
         } finally {
             this.readLock.unlock();
         }
@@ -523,6 +581,11 @@ public class LevelDbSubChunk implements ChunkSection {
 
     @Override
     public boolean writeToCache(BinaryStream stream, IntFunction<String> blockIdToName) {
+        return writeToCache(stream, (BlockView) null);
+    }
+
+    @Override
+    public boolean writeToCache(BinaryStream stream, @Nullable BlockView view) {
         boolean hasBlock = false;
         stream.putByte((byte) 8);
 
@@ -539,10 +602,10 @@ public class LevelDbSubChunk implements ChunkSection {
                 }
 
                 PalettedSubChunkStorage storage = this.storages[i];
-                storage.writeToCache(stream, blockIdToName);
+                storage.writeToCache(stream, view);
 
                 if (!hasBlock) {
-                    hasBlock = !storage.isEmpty(true);
+                    hasBlock = view == null ? !storage.isEmpty(true) : !storage.isEmptyForView(view);
                 }
             }
         } finally {

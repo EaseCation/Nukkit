@@ -260,6 +260,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     public Long2BooleanMap usedChunks = new Long2BooleanOpenHashMap();
 
+    @Nullable
+    private BlockView blockView;
+    /**
+     * {@link #blockView} 是为哪个世界选择的，为空时表示尚未选择
+     */
+    @Nullable
+    private Level blockViewLevel;
+
     protected int chunkLoadCount = 0;
     protected Long2IntMap loadQueue = new Long2IntOpenHashMap();
     protected int nextChunkOrderRun = 5;
@@ -974,10 +982,26 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.setDataProperty(new StringEntityData(Entity.DATA_INTERACTIVE_TAG, this.buttonText));
     }
 
+    /**
+     * 本玩家在当前世界看到的方块视图。进入世界后首次调用时选择一次，停留期间不再改变，重新进入时重新选择。
+     * 选择依据可能在登录事件中才恢复，不要在此之前调用。只能在主线程调用。
+     *
+     * @return 为空时看到原方块
+     */
+    @Nullable
+    public BlockView getBlockView() {
+        if (this.blockViewLevel != this.level) {
+            this.blockView = this.level == null ? null : this.level.selectBlockView(this);
+            this.blockViewLevel = this.level;
+        }
+        return this.blockView;
+    }
+
     @Override
     protected boolean switchLevel(Level targetLevel) {
         Level oldLevel = this.level;
         if (super.switchLevel(targetLevel)) {
+            this.blockViewLevel = null;
             this.advanceMovementEpoch();
             // Remove old chunks
             for (long index : new LongArrayList(this.usedChunks.keySet())) {
@@ -989,6 +1013,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             targetLevel.onPlayerAdd(this);
 
             this.usedChunks = new Long2BooleanOpenHashMap();
+
+            if (oldLevel != null) {
+                // 答复会触发发包事件，必须在两个世界的加载记录都更新之后进行
+                this.cancelSubChunkRequests(oldLevel);
+                if (this.closed || this.level != targetLevel) {
+                    // 期间已关闭或再次换世界，调用方不能继续写入本次的坐标
+                    return false;
+                }
+            }
 
             if (this.onLevelSwitch(oldLevel, targetLevel)) {
                 return true;
@@ -8187,6 +8220,19 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processSubChunkRequest() {
+    }
+
+    /**
+     * 离开世界后结算全部尚未答复的子区块请求，包括还没有提交给世界的。由持有请求状态的接入层实现。
+     */
+    protected void cancelSubChunkRequests(Level oldLevel) {
+    }
+
+    /**
+     * 客户端请求的这一列子区块是否仍未答复，包括还没有提交给世界的。
+     */
+    public boolean hasPendingSubChunkRequest(long index) {
+        return false;
     }
 
     protected boolean onLevelSwitch(Level oldLevel, Level newLevel) {
